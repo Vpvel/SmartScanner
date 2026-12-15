@@ -6,10 +6,11 @@
  */
 import { useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, HardDrive, Lock, Scan, UserRound } from "lucide-react";
+import { Eye, EyeOff, HardDrive, Lock, UserRound } from "lucide-react";
 import Button from "../components/common/Button";
 import { useAppContext } from "../context/AppContext";
 import { LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
+import skm_logo from "../assets/skm-logo.png";
 
 export default function Login() {
   const { is_authenticated, login, show_toast } = useAppContext();
@@ -57,17 +58,20 @@ export default function Login() {
         {/* Left brand panel */}
         <div className="flex flex-col justify-between bg-gradient-to-br from-slate-900 via-[var(--color_navy)] to-blue-900 p-8 text-white md:col-span-5">
           <div>
-            <div className="flex items-center gap-3">
-              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-blue-600 shadow-lg">
-                <Scan size={22} />
-              </div>
-              <div>
-                <p className="text-xl font-semibold tracking-tight">SmartScanner</p>
-                <p className="text-xs text-slate-300">SKM OCR & Gate Workflows</p>
-              </div>
+            <div className="inline-flex w-full items-center justify-center rounded-2xl bg-white px-4 py-3 shadow-md">
+              <img
+                src={skm_logo}
+                alt="SKM Egg Products Export (India) Limited"
+                className="max-h-14 w-auto max-w-full object-contain"
+              />
             </div>
 
-            <h1 className="mt-10 text-2xl font-semibold leading-snug">
+            <div className="mt-5">
+              <p className="text-xl font-semibold tracking-tight">SmartScanner</p>
+              <p className="text-xs text-slate-300">SKM OCR & Gate Workflows</p>
+            </div>
+
+            <h1 className="mt-8 text-2xl font-semibold leading-snug">
               Intelligent Document Scanning & Gate Entry Management
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-slate-300">
