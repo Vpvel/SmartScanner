@@ -9,6 +9,7 @@ import {
   Layers,
   FileSearch,
   Library,
+  FilePenLine,
   ClipboardCheck,
   BarChart3,
   Settings,
@@ -22,6 +23,7 @@ const navigation_items = [
   { path_url: "/batch-scanning", label_text: "Batch Scanning", icon: Layers },
   { path_url: "/ocr-processing", label_text: "OCR Processing", icon: FileSearch },
   { path_url: "/document-library", label_text: "Document Library", icon: Library },
+  { path_url: "/manual-entry", label_text: "Manual Entry", icon: FilePenLine },
   { path_url: "/validation-queue", label_text: "Validation Queue", icon: ClipboardCheck },
   { path_url: "/reports", label_text: "Reports & Analytics", icon: BarChart3 },
   { path_url: "/settings", label_text: "Settings", icon: Settings },
@@ -89,6 +91,9 @@ export default function Sidebar({ is_open, on_close }) {
         <div className="border-t border-white/10 px-5 py-4 text-xs text-slate-400">
           <p>Canon CanoScan LiDE 300</p>
           <p className="mt-1 text-emerald-400">Local WIA bridge · :3920</p>
+          <p className="mt-1 truncate text-[11px] text-slate-400" title="D:\SKM OCR Smart Scanner">
+            D:\SKM OCR Smart Scanner
+          </p>
         </div>
       </aside>
     </>

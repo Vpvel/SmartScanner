@@ -3,14 +3,123 @@
  * Process: present editable configuration forms bound to environment-backed
  * defaults; persist non-sensitive UI preferences in session memory only.
  */
-import { useState } from "react";
-import { Save } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Database, Download, FolderOpen, HardDrive, RefreshCw, Save } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
+import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
+import {
+  get_local_storage_info,
+  get_sqlite_export_url,
+  get_sqlite_status,
+  open_local_folder,
+  sync_folders_to_sqlite,
+  update_storage_mode,
+} from "../services/localStorageService";
 import { useAppContext } from "../context/AppContext";
+
+const STORAGE_MODE_OPTIONS = [
+  {
+    value: "both",
+    title: "Folder + SQLite (Recommended)",
+    description: "Saves document.json, ocr.json, and images on D: drive AND indexes everything in smartscanner.db.",
+  },
+  {
+    value: "sqlite",
+    title: "SQLite Only (+ Images)",
+    description: "Stores all record data inside smartscanner.db; scanned/uploaded images remain on D: drive.",
+  },
+  {
+    value: "folder",
+    title: "D: Folders Only",
+    description: "Saves JSON and image files inside category folders without writing to SQLite.",
+  },
+];
+
+const format_bytes = (bytes_value = 0) => {
+  if (bytes_value < 1024) return `${bytes_value} B`;
+  if (bytes_value < 1024 * 1024) return `${(bytes_value / 1024).toFixed(1)} KB`;
+  return `${(bytes_value / (1024 * 1024)).toFixed(2)} MB`;
+};
 
 export default function Settings() {
   const { show_toast, user_role } = useAppContext();
+  const [storage_info, set_storage_info] = useState(null);
+  const [sqlite_status, set_sqlite_status] = useState(null);
+  const [storage_error, set_storage_error] = useState("");
+  const [is_sqlite_busy, set_is_sqlite_busy] = useState(false);
+
+  const load_storage_info = async () => {
+    try {
+      const [info, sqlite_meta] = await Promise.all([
+        get_local_storage_info(),
+        get_sqlite_status().catch(() => null),
+      ]);
+      set_storage_info(info);
+      set_sqlite_status(sqlite_meta);
+      set_storage_error("");
+    } catch {
+      set_storage_info(null);
+      set_sqlite_status(null);
+      set_storage_error("Scanner bridge offline — start scanner-bridge to connect D: drive storage.");
+    }
+  };
+
+  useEffect(() => {
+    let is_cancelled = false;
+    const fetch_info = async () => {
+      try {
+        const [info, sqlite_meta] = await Promise.all([
+          get_local_storage_info(),
+          get_sqlite_status().catch(() => null),
+        ]);
+        if (!is_cancelled) {
+          set_storage_info(info);
+          set_sqlite_status(sqlite_meta);
+          set_storage_error("");
+        }
+      } catch {
+        if (!is_cancelled) {
+          set_storage_info(null);
+          set_sqlite_status(null);
+          set_storage_error(
+            "Scanner bridge offline — start scanner-bridge to connect D: drive storage."
+          );
+        }
+      }
+    };
+    fetch_info();
+    return () => {
+      is_cancelled = true;
+    };
+  }, []);
+
+  const handle_mode_change = async (next_mode) => {
+    set_is_sqlite_busy(true);
+    try {
+      const res = await update_storage_mode(next_mode);
+      set_sqlite_status(res);
+      await load_storage_info();
+      show_toast(`Local save mode switched to "${next_mode}"`, "success");
+    } catch (error_data) {
+      show_toast(error_data.message || "Failed to update storage mode", "error");
+    } finally {
+      set_is_sqlite_busy(false);
+    }
+  };
+
+  const handle_sync_sqlite = async () => {
+    set_is_sqlite_busy(true);
+    try {
+      const res = await sync_folders_to_sqlite();
+      set_sqlite_status(res.status || sqlite_status);
+      show_toast(`Synced ${res.synced_count} folder record(s) into SQLite`, "success");
+    } catch (error_data) {
+      show_toast(error_data.message || "SQLite sync failed", "error");
+    } finally {
+      set_is_sqlite_busy(false);
+    }
+  };
 
   // Non-sensitive UI/settings state (never store document payloads)
   const [settings_state, set_settings_state] = useState({
@@ -47,6 +156,177 @@ export default function Settings() {
       />
 
       <div className="grid gap-6 xl:grid-cols-2">
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                <HardDrive size={20} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-800">Local D-Drive Storage</h2>
+                <p className="font-mono text-xs text-slate-500">
+                  {storage_info?.storage_root || LOCAL_STORAGE_ROOT}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="ghost" icon={RefreshCw} onClick={load_storage_info}>
+                Refresh
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={FolderOpen}
+                onClick={() =>
+                  open_local_folder().catch(() =>
+                    show_toast("Bridge offline — cannot open D: folder", "error")
+                  )
+                }
+              >
+                Open Root Folder
+              </Button>
+            </div>
+          </div>
+
+          {storage_error ? (
+            <p className="mb-4 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-700">
+              {storage_error}
+            </p>
+          ) : null}
+
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {DOCUMENT_CATEGORIES.map((category_item) => {
+              const live_meta = (storage_info?.categories || []).find(
+                (item) => item.category_key === category_item.category_key
+              );
+              return (
+                <div
+                  key={category_item.category_key}
+                  className="rounded-xl border border-slate-200 bg-slate-50 p-4"
+                >
+                  <p className="text-sm font-semibold text-slate-800">
+                    {category_item.category_name}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {live_meta ? `${live_meta.document_count} saved record(s)` : "Folder configured"}
+                  </p>
+                  <button
+                    type="button"
+                    className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                    onClick={() =>
+                      open_local_folder({ category_key: category_item.category_key }).catch(() =>
+                        show_toast("Bridge offline — cannot open folder", "error")
+                      )
+                    }
+                  >
+                    <FolderOpen size={13} /> Open subfolder
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Local SQLite Database Options */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                <Database size={20} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-800">
+                  Local SQLite Database Save Options
+                </h2>
+                <p className="break-all font-mono text-xs text-slate-500">
+                  {sqlite_status?.db_path || `${LOCAL_STORAGE_ROOT}\\smartscanner.db`}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={RefreshCw}
+                is_loading={is_sqlite_busy}
+                is_disabled={!sqlite_status}
+                onClick={handle_sync_sqlite}
+              >
+                Sync Folders → SQLite
+              </Button>
+              {sqlite_status?.exists ? (
+                <a
+                  href={get_sqlite_export_url()}
+                  download="smartscanner.db"
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                >
+                  <Download size={14} /> Download .db Backup
+                </a>
+              ) : null}
+            </div>
+          </div>
+
+          {sqlite_status ? (
+            <div className="mb-4 grid gap-3 sm:grid-cols-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">Engine</p>
+                <p className="mt-0.5 text-sm font-semibold text-slate-800">
+                  {sqlite_status.engine} (WAL)
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">DB Size</p>
+                <p className="mt-0.5 text-sm font-semibold text-slate-800 tabular-nums">
+                  {format_bytes(sqlite_status.size_bytes)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">Documents</p>
+                <p className="mt-0.5 text-sm font-semibold text-slate-800 tabular-nums">
+                  {sqlite_status.document_count}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">Material Rows</p>
+                <p className="mt-0.5 text-sm font-semibold text-slate-800 tabular-nums">
+                  {sqlite_status.material_item_count}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="grid gap-3 md:grid-cols-3">
+            {STORAGE_MODE_OPTIONS.map((option_item) => {
+              const is_selected = (sqlite_status?.storage_mode || "both") === option_item.value;
+              return (
+                <button
+                  key={option_item.value}
+                  type="button"
+                  disabled={is_sqlite_busy || !sqlite_status}
+                  onClick={() => handle_mode_change(option_item.value)}
+                  className={`rounded-xl border p-4 text-left transition disabled:opacity-60 ${
+                    is_selected
+                      ? "border-blue-600 bg-blue-50/70 ring-2 ring-blue-100"
+                      : "border-slate-200 bg-white hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900">{option_item.title}</p>
+                    <span
+                      className={`h-3.5 w-3.5 rounded-full border-2 ${
+                        is_selected ? "border-blue-600 bg-blue-600" : "border-slate-300"
+                      }`}
+                    />
+                  </div>
+                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                    {option_item.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="mb-4 text-sm font-semibold text-slate-800">Organization</h2>
           <label className="mb-1 block text-xs font-medium text-slate-500">Organization name</label>

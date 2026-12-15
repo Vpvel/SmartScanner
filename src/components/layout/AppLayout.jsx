@@ -15,6 +15,7 @@ const page_title_map = {
   "/ocr-processing": "OCR Processing",
   "/ocr-review": "OCR Review",
   "/document-library": "Document Library",
+  "/manual-entry": "Manual Entry",
   "/validation-queue": "Validation Queue",
   "/reports": "Reports & Analytics",
   "/settings": "Settings",

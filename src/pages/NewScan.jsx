@@ -4,12 +4,13 @@
  * preview/edit images, capture document metadata, then save or send to OCR.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
   Crop,
   FilePlus2,
+  FolderOpen,
   Maximize,
   RotateCcw,
   RotateCw,
@@ -23,8 +24,18 @@ import {
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
 import StatusBadge from "../components/common/StatusBadge";
+import {
+  DOCUMENT_CATEGORIES,
+  get_category_folder_path,
+  get_category_meta,
+} from "../constants/documentCategories";
 import { detect_scanner_devices, initiate_scan, check_scanner_bridge_status } from "../services/scannerService";
-import { save_document, generate_document_pdf } from "../services/documentService";
+import {
+  generate_document_pdf,
+  save_document,
+  update_extracted_fields,
+} from "../services/documentService";
+import { open_local_folder } from "../services/localStorageService";
 import { process_document_ocr } from "../services/ocrService";
 import { useAppContext } from "../context/AppContext";
 import {
@@ -39,7 +50,13 @@ import { downscale_image_url, prepare_pages_for_storage } from "../utils/imageHe
 
 export default function NewScan() {
   const navigate_to = useNavigate();
+  const [search_params] = useSearchParams();
   const { show_toast } = useAppContext();
+
+  const linked_document_id = search_params.get("doc_id") || "";
+  const prefill_category = search_params.get("category") || "";
+  const prefill_ref = search_params.get("ref") || "";
+  const prefill_title = search_params.get("title") || "";
 
   // Scanner bridge & device state
   const [device_list, set_device_list] = useState([]);
@@ -64,16 +81,27 @@ export default function NewScan() {
   const [rotation_degrees, set_rotation_degrees] = useState(0);
   const [is_crop_mode, set_is_crop_mode] = useState(false);
 
-  // Document metadata — no category/template required for dynamic OCR
+  // Document metadata — category controls which D: drive subfolder is used on save
+  const [category_key, set_category_key] = useState(() =>
+    DOCUMENT_CATEGORIES.some((item) => item.category_key === prefill_category)
+      ? prefill_category
+      : "material_inwards"
+  );
   const [department_name, set_department_name] = useState("");
-  const [reference_number, set_reference_number] = useState("");
-  const [document_title, set_document_title] = useState("");
+  const [reference_number, set_reference_number] = useState(prefill_ref);
+  const [document_title, set_document_title] = useState(prefill_title);
   const [processing_status, set_processing_status] = useState("draft");
   const [is_saving, set_is_saving] = useState(false);
   const [is_ocr_running, set_is_ocr_running] = useState(false);
   // Optional: after OCR open review in Description/Details table view
   const [prefer_table_format, set_prefer_table_format] = useState(
     () => get_ocr_view_format() === "table"
+  );
+
+  const selected_category = useMemo(() => get_category_meta(category_key), [category_key]);
+  const target_folder_path = useMemo(
+    () => get_category_folder_path(category_key),
+    [category_key]
   );
 
   // Load scanners and bridge health only (no template/category bootstrap)
@@ -105,7 +133,7 @@ export default function NewScan() {
         set_using_mock_bridge(
           Boolean(bridge_response.using_mock || devices_response.using_mock)
         );
-        set_reference_number(create_opaque_id("REF"));
+        set_reference_number((prev_ref) => prev_ref || create_opaque_id("REF"));
         if (bridge_response.using_mock || devices_response.using_mock) {
           set_scan_status_text("Mock mode — start scanner-bridge for real LiDE 300 scans");
         } else {
@@ -278,20 +306,42 @@ export default function NewScan() {
       const prepared_pages = await prepare_pages_for_storage(page_list);
       set_page_list(prepared_pages);
 
-      const saved_document = await save_document({
-        reference_number,
-        document_title: document_title || "Scanned Document",
-        category_key: "dynamic",
-        category_name: "Dynamic Scan",
-        department_name: department_name || "Unassigned",
-        page_count: prepared_pages.length,
-        pages: prepared_pages,
-        processing_status: "scanned",
-        uploaded_by_label: "Scanner Station 01",
-      });
-      set_processing_status("scanned");
-      set_scan_status_text(`Saved ${saved_document.reference_number}`);
-      show_toast(`Document ${saved_document.reference_number} saved`, "success");
+      // Attach scan directly to the existing entry when launched from Dashboard "Scan Now"
+      const saved_document = linked_document_id
+        ? await update_extracted_fields(linked_document_id, {
+            pages: prepared_pages,
+            page_count: prepared_pages.length,
+          })
+        : await save_document({
+            reference_number,
+            document_title: document_title || "Scanned Document",
+            category_key: selected_category.category_key,
+            category_name: selected_category.category_name,
+            folder_name: selected_category.folder_name,
+            entry_source: "scan",
+            department_name: department_name || selected_category.default_department,
+            page_count: prepared_pages.length,
+            pages: prepared_pages,
+            processing_status: "scanned",
+            uploaded_by_label: "Scanner Station 01",
+          });
+      set_processing_status(linked_document_id ? saved_document.processing_status || "scanned" : "scanned");
+      if (saved_document.using_mock) {
+        set_scan_status_text("Bridge offline — saved in memory only (not written to D: drive)");
+        show_toast("Bridge offline — not saved to D: drive", "error");
+      } else {
+        set_scan_status_text(
+          linked_document_id
+            ? `Attached scan to ${saved_document.reference_number}`
+            : `Saved ${saved_document.reference_number} to ${selected_category.folder_name}`
+        );
+        show_toast(
+          linked_document_id
+            ? `Scan attached to ${saved_document.reference_number}`
+            : `Saved ${saved_document.reference_number} to D:\\SKM OCR Smart Scanner\\${selected_category.folder_name}`,
+          "success"
+        );
+      }
       return saved_document;
     } catch (error_data) {
       logError("Save document failed", { error_message: error_data.message });
@@ -356,8 +406,8 @@ export default function NewScan() {
     generate_document_pdf({
       reference_number,
       document_title: document_title || "Untitled Scan",
-      category_name: "Dynamic Scan",
-      department_name: department_name || "Unassigned",
+      category_name: selected_category.category_name,
+      department_name: department_name || selected_category.default_department,
       processing_status,
       extracted_fields: {},
     });
@@ -386,6 +436,14 @@ export default function NewScan() {
           </>
         }
       />
+
+      {linked_document_id ? (
+        <div className="mb-4 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+          Attaching scan to existing entry{" "}
+          <span className="font-mono font-semibold">{prefill_ref || linked_document_id}</span>{" "}
+          in <strong>{selected_category.category_name}</strong>. Clicking Save Document or Process OCR attaches the scanned page directly to that entry.
+        </div>
+      ) : null}
 
       <div className="grid gap-4 xl:grid-cols-12">
         {/* Left — scanner configuration */}
@@ -555,12 +613,41 @@ export default function NewScan() {
           ) : null}
         </section>
 
-        {/* Right — document details (no category/template) */}
+        {/* Right — document details & category folder */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-3">
           <h2 className="mb-4 text-sm font-semibold text-slate-800">Document Details</h2>
 
+          <label className="mb-1 block text-xs font-medium text-slate-500">Category / Folder</label>
+          <select
+            className="mb-2 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            value={category_key}
+            onChange={(event) => set_category_key(event.target.value)}
+          >
+            {DOCUMENT_CATEGORIES.map((category_item) => (
+              <option key={category_item.category_key} value={category_item.category_key}>
+                {category_item.category_name}
+              </option>
+            ))}
+          </select>
+
+          <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <p className="font-medium text-slate-700">Local save folder (on Save / OCR):</p>
+            <p className="mt-0.5 break-all font-mono text-slate-600">{target_folder_path}</p>
+            <button
+              type="button"
+              className="mt-1.5 inline-flex items-center gap-1 font-medium text-blue-600 hover:text-blue-700"
+              onClick={() =>
+                open_local_folder({ category_key }).catch(() =>
+                  show_toast("Bridge offline — cannot open D: folder", "error")
+                )
+              }
+            >
+              <FolderOpen size={12} /> Open folder
+            </button>
+          </div>
+
           <div className="mb-3 rounded-xl bg-blue-50 px-3 py-2 text-xs text-blue-700">
-            OCR detects fields automatically from any form layout. No document category or template is required.
+            OCR detects fields automatically from any form layout. Files are saved to D: drive when you click Save Document or Process OCR.
           </div>
 
           <label className="mb-1 block text-xs font-medium text-slate-500">Department (optional)</label>

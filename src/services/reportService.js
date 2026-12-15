@@ -3,29 +3,44 @@
  * Process: fetch dashboard/report datasets and export them as CSV or PDF.
  */
 import { api_client, should_use_mock_api } from "./api";
+import { get_local_reports, is_bridge_unreachable_error } from "./localStorageService";
 import { mock_get_dashboard, mock_get_reports } from "./mock/mockAdapters";
 import { download_text_file, logInfo } from "../utils/common";
 
 /**
- * Load dashboard KPI and chart datasets.
+ * Load dashboard KPI and chart datasets (from D-drive storage when bridge online).
  */
 export const get_dashboard_data = async () => {
-  if (should_use_mock_api()) {
-    return mock_get_dashboard();
+  try {
+    return await get_local_reports();
+  } catch (error_data) {
+    if (!is_bridge_unreachable_error(error_data)) {
+      throw error_data;
+    }
+    if (should_use_mock_api()) {
+      return mock_get_dashboard();
+    }
+    const response_data = await api_client.get("/reports/dashboard");
+    return response_data.data;
   }
-  const response_data = await api_client.get("/reports/dashboard");
-  return response_data.data;
 };
 
 /**
- * Load analytics datasets for the reports page.
+ * Load analytics datasets for the reports page (from D-drive storage when bridge online).
  */
 export const get_report_data = async () => {
-  if (should_use_mock_api()) {
-    return mock_get_reports();
+  try {
+    return await get_local_reports();
+  } catch (error_data) {
+    if (!is_bridge_unreachable_error(error_data)) {
+      throw error_data;
+    }
+    if (should_use_mock_api()) {
+      return mock_get_reports();
+    }
+    const response_data = await api_client.get("/reports/analytics");
+    return response_data.data;
   }
-  const response_data = await api_client.get("/reports/analytics");
-  return response_data.data;
 };
 
 /**

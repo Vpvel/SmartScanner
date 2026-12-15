@@ -8,6 +8,7 @@ import { Layers, Play, Plus, Trash2 } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
 import StatusBadge from "../components/common/StatusBadge";
+import { DOCUMENT_CATEGORIES, get_category_meta } from "../constants/documentCategories";
 import { initiate_scan } from "../services/scannerService";
 import { save_document } from "../services/documentService";
 import { process_document_ocr } from "../services/ocrService";
@@ -20,24 +21,27 @@ export default function BatchScanning() {
   const [batch_items, set_batch_items] = useState([]);
   const [is_running, set_is_running] = useState(false);
   const [new_title, set_new_title] = useState("");
+  const [new_category_key, set_new_category_key] = useState("material_inwards");
   const [target_pages, set_target_pages] = useState(1);
 
   /**
-   * Add a new item to the batch queue (no category/template).
+   * Add a new item to the batch queue with target D-drive category folder.
    */
   const handle_add_batch_item = () => {
     if (!new_title.trim()) {
       show_toast("Enter a document title for the batch item", "error");
       return;
     }
+    const category_meta = get_category_meta(new_category_key);
     set_batch_items((previous_list) => [
       ...previous_list,
       {
         batch_id: create_opaque_id("BATCH"),
         document_title: new_title,
-        category_key: "dynamic",
-        category_name: "Dynamic Scan",
-        department_name: "Unassigned",
+        category_key: category_meta.category_key,
+        category_name: category_meta.category_name,
+        folder_name: category_meta.folder_name,
+        department_name: category_meta.default_department,
         target_pages: Number(target_pages) || 1,
         scanned_pages: 0,
         processing_status: "draft",
@@ -83,8 +87,10 @@ export default function BatchScanning() {
         const prepared_pages = await prepare_pages_for_storage(working_item.pages);
         const saved_document = await save_document({
           document_title: working_item.document_title,
-          category_key: "dynamic",
-          category_name: "Dynamic Scan",
+          category_key: working_item.category_key,
+          category_name: working_item.category_name,
+          folder_name: working_item.folder_name,
+          entry_source: "scan",
           department_name: working_item.department_name,
           page_count: prepared_pages.length,
           pages: prepared_pages,
@@ -135,8 +141,20 @@ export default function BatchScanning() {
             className="mb-3 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
             value={new_title}
             onChange={(event) => set_new_title(event.target.value)}
-            placeholder="e.g. Issuance form pack"
+            placeholder="e.g. Supplier invoice pack"
           />
+          <label className="mb-1 block text-xs font-medium text-slate-500">Category / Folder</label>
+          <select
+            className="mb-3 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            value={new_category_key}
+            onChange={(event) => set_new_category_key(event.target.value)}
+          >
+            {DOCUMENT_CATEGORIES.map((category_item) => (
+              <option key={category_item.category_key} value={category_item.category_key}>
+                {category_item.category_name}
+              </option>
+            ))}
+          </select>
           <label className="mb-1 block text-xs font-medium text-slate-500">Pages to scan</label>
           <input
             type="number"
@@ -169,7 +187,7 @@ export default function BatchScanning() {
                   <div>
                     <p className="font-medium text-slate-800">{batch_item.document_title}</p>
                     <p className="text-sm text-slate-500">
-                      Dynamic OCR · {batch_item.scanned_pages}/{batch_item.target_pages} pages
+                      {batch_item.category_name} · {batch_item.scanned_pages}/{batch_item.target_pages} pages
                     </p>
                     <div className="mt-2">
                       <StatusBadge status_key={batch_item.processing_status} />

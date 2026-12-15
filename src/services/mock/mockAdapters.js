@@ -179,28 +179,53 @@ export const mock_initiate_scan = async (scan_options) => {
  */
 export const mock_save_document = async (document_payload) => {
   await wait_for(450);
-  const document_id = create_opaque_id("doc");
+  const entry_source = document_payload.entry_source === "manual" ? "manual" : "scan";
+  const document_id = create_opaque_id(entry_source === "manual" ? "man" : "doc");
+  const extracted_fields =
+    document_payload.extracted_fields && typeof document_payload.extracted_fields === "object"
+      ? { ...document_payload.extracted_fields }
+      : {};
+  const ocr_json =
+    document_payload.ocr_json && typeof document_payload.ocr_json === "object"
+      ? { ...document_payload.ocr_json }
+      : { ...extracted_fields };
   const saved_document = {
     document_id,
-    reference_number: document_payload.reference_number || create_opaque_id("REF"),
-    document_title: document_payload.document_title || "Untitled Scan",
-    category_key: document_payload.category_key,
-    category_name: document_payload.category_name,
-    department_name: document_payload.department_name,
+    reference_number: document_payload.reference_number || create_opaque_id(entry_source === "manual" ? "MAN" : "REF"),
+    document_title: document_payload.document_title || (entry_source === "manual" ? "Manual Entry" : "Untitled Scan"),
+    category_key: document_payload.category_key || "material_inwards",
+    category_name: document_payload.category_name || "Material Inwards",
+    folder_name: document_payload.folder_name || document_payload.category_name || "Material Inwards",
+    entry_source,
+    department_name: document_payload.department_name || (entry_source === "manual" ? "Manual Entry" : "Unassigned"),
     scan_date: document_payload.scan_date || new Date().toISOString(),
-    uploaded_by_label: document_payload.uploaded_by_label || "Scanner Station 01",
-    processing_status: document_payload.processing_status || "scanned",
-    page_count: document_payload.page_count || 1,
-    ocr_confidence: 0,
+    uploaded_by_label: document_payload.uploaded_by_label || (entry_source === "manual" ? "Manual Entry Form" : "Scanner Station 01"),
+    processing_status: document_payload.processing_status || (entry_source === "manual" ? "approved" : "scanned"),
+    page_count: Array.isArray(document_payload.pages) ? document_payload.pages.length : Number(document_payload.page_count || 0),
+    ocr_confidence: Number(document_payload.ocr_confidence || 0),
     missing_fields: [],
     validation_errors: [],
     preview_color: "#dbeafe",
-    extracted_fields: {},
-    field_confidence: {},
-    extracted_text: "",
+    extracted_fields,
+    field_confidence: document_payload.field_confidence || {},
+    field_labels: document_payload.field_labels || {},
+    ocr_json,
+    ocr_table: Array.isArray(document_payload.ocr_table) ? document_payload.ocr_table : [],
+    workflow_type: document_payload.workflow_type || "",
+    workflow_data:
+      document_payload.workflow_data && typeof document_payload.workflow_data === "object"
+        ? document_payload.workflow_data
+        : null,
+    extracted_text: document_payload.extracted_text || "",
     pages: document_payload.pages || [],
+    storage_mode: "memory_fallback",
     audit_history: [
-      { event_time: new Date().toLocaleString(), event_text: "Document saved from scanner workspace" },
+      {
+        event_time: new Date().toLocaleString(),
+        event_text: entry_source === "manual"
+          ? "Manual entry saved (in-memory fallback — bridge offline)"
+          : "Document saved (in-memory fallback — bridge offline)",
+      },
     ],
   };
   document_store = [saved_document, ...document_store];
@@ -209,7 +234,7 @@ export const mock_save_document = async (document_payload) => {
       activity_id: create_opaque_id("act"),
       activity_text: `Document ${saved_document.reference_number} saved`,
       activity_time: "Just now",
-      activity_type: "scan",
+      activity_type: entry_source === "manual" ? "manual" : "scan",
     },
     ...activity_store,
   ];
@@ -312,11 +337,17 @@ export const mock_search_documents = async (filter_options = {}) => {
 
   if (filter_options.search_text) {
     const search_lower = filter_options.search_text.toLowerCase();
-    filtered_list = filtered_list.filter(
-      (item) =>
-        item.reference_number.toLowerCase().includes(search_lower) ||
-        item.document_title.toLowerCase().includes(search_lower)
-    );
+    filtered_list = filtered_list.filter((item) => {
+      const fields_text = JSON.stringify(item.ocr_json || item.extracted_fields || {}).toLowerCase();
+      return (
+        String(item.reference_number || "").toLowerCase().includes(search_lower) ||
+        String(item.document_title || "").toLowerCase().includes(search_lower) ||
+        String(item.category_name || "").toLowerCase().includes(search_lower) ||
+        String(item.department_name || "").toLowerCase().includes(search_lower) ||
+        String(item.extracted_text || "").toLowerCase().includes(search_lower) ||
+        fields_text.includes(search_lower)
+      );
+    });
   }
   if (filter_options.category_key) {
     filtered_list = filtered_list.filter((item) => item.category_key === filter_options.category_key);
@@ -326,6 +357,9 @@ export const mock_search_documents = async (filter_options = {}) => {
   }
   if (filter_options.processing_status) {
     filtered_list = filtered_list.filter((item) => item.processing_status === filter_options.processing_status);
+  }
+  if (filter_options.entry_source) {
+    filtered_list = filtered_list.filter((item) => (item.entry_source || "scan") === filter_options.entry_source);
   }
   if (filter_options.date_from) {
     filtered_list = filtered_list.filter((item) => item.scan_date.slice(0, 10) >= filter_options.date_from);
@@ -479,6 +513,12 @@ export const mock_get_reports = async () => {
 export const mock_get_ocr_history = async () => {
   await wait_for(200);
   return structuredClone(ocr_history_store);
+};
+
+export const mock_delete_document = async (document_id) => {
+  await wait_for(200);
+  document_store = document_store.filter((item) => item.document_id !== document_id);
+  return { deleted: true, document_id };
 };
 
 export const mock_get_validation_queue = async () => {

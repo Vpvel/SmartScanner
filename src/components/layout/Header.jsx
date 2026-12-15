@@ -2,9 +2,19 @@
  * Header — top bar with menu toggle, context title, and user role chip.
  * Process: expose mobile sidebar control and show current operator context.
  */
-import { Bell, Menu, Search, UserRound } from "lucide-react";
+import { Bell, LogOut, Menu, Search, UserRound } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { useAppContext } from "../../context/AppContext";
 
 export default function Header({ on_menu_click, page_title = "Dashboard" }) {
+  const { current_user, logout, show_toast } = useAppContext();
+  const navigate_to = useNavigate();
+
+  const handle_logout = () => {
+    logout();
+    show_toast("Signed out", "info");
+    navigate_to("/login", { replace: true });
+  };
   return (
     <header className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur sm:px-6">
       <div className="flex items-center gap-3">
@@ -47,10 +57,23 @@ export default function Header({ on_menu_click, page_title = "Dashboard" }) {
             <UserRound size={16} />
           </div>
           <div className="hidden sm:block">
-            <p className="text-xs font-semibold text-slate-800">Ops Reviewer</p>
-            <p className="text-[11px] text-slate-500">Role: Validator</p>
+            <p className="text-xs font-semibold text-slate-800">
+              {current_user?.display_name || "Administrator"}
+            </p>
+            <p className="text-[11px] capitalize text-slate-500">
+              Role: {current_user?.role || "admin"}
+            </p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={handle_logout}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-rose-50 hover:text-rose-700"
+          title="Sign out"
+        >
+          <LogOut size={15} />
+          <span className="hidden sm:inline">Logout</span>
+        </button>
       </div>
     </header>
   );

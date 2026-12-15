@@ -1,16 +1,33 @@
 /**
- * AppContext — lightweight shared UI state for SmartScanner.
- * Process: expose toast notifications and current user role without
- * persisting sensitive document payloads in localStorage.
+ * AppContext — shared UI and local operator session state for SmartScanner.
+ * Process: manage toast notifications and local session sign-in/out using
+ * sessionStorage (no passwords or sensitive document payloads persisted).
  */
 import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { logInfo } from "../utils/common";
 
+const AUTH_SESSION_KEY = "smartscanner_auth_session";
+
+// Local operator account (client-side only for this local workstation app)
+const LOCAL_ADMIN_USERNAME = "admin";
+const LOCAL_ADMIN_PASSWORD = "admin";
+
+const read_stored_session = () => {
+  try {
+    const raw_text = sessionStorage.getItem(AUTH_SESSION_KEY);
+    if (!raw_text) return null;
+    const parsed = JSON.parse(raw_text);
+    if (!parsed?.username) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
 const AppContext = createContext(null);
 
 export function AppProvider({ children }) {
-  // Operator role used for basic RBAC gating in the UI
-  const [user_role] = useState("validator");
+  const [current_user, set_current_user] = useState(read_stored_session);
   // Ephemeral toast queue (never stores document content)
   const [toast_list, set_toast_list] = useState([]);
 
@@ -24,7 +41,6 @@ export function AppProvider({ children }) {
       { toast_id, message_text, toast_type },
     ]);
     logInfo("Toast shown", { message_text, toast_type });
-    // Auto-dismiss after a few seconds
     setTimeout(() => {
       set_toast_list((previous_list) =>
         previous_list.filter((item) => item.toast_id !== toast_id)
@@ -32,13 +48,62 @@ export function AppProvider({ children }) {
     }, 3200);
   }, []);
 
+  /**
+   * Sign in the local operator account (admin / admin).
+   */
+  const login = useCallback((username_input, password_input) => {
+    const normalized_user = String(username_input || "").trim();
+    const raw_password = String(password_input || "");
+
+    if (
+      normalized_user === LOCAL_ADMIN_USERNAME &&
+      raw_password === LOCAL_ADMIN_PASSWORD
+    ) {
+      const session_user = {
+        username: "admin",
+        display_name: "Administrator",
+        role: "admin",
+        signed_in_at: new Date().toISOString(),
+      };
+      try {
+        sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session_user));
+      } catch {
+        // Ignore storage restrictions; keep in memory for this session
+      }
+      set_current_user(session_user);
+      logInfo("Operator signed in", { username: session_user.username });
+      return { ok: true, user: session_user };
+    }
+
+    return { ok: false, error_message: "Invalid username or password." };
+  }, []);
+
+  /**
+   * Sign out and clear the local operator session.
+   */
+  const logout = useCallback(() => {
+    try {
+      sessionStorage.removeItem(AUTH_SESSION_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    set_current_user(null);
+    logInfo("Operator signed out");
+  }, []);
+
+  const user_role = current_user?.role || "guest";
+
   const context_value = useMemo(
     () => ({
+      current_user,
+      is_authenticated: Boolean(current_user),
       user_role,
+      login,
+      logout,
       show_toast,
       can_approve_documents: ["admin", "validator"].includes(user_role),
     }),
-    [user_role, show_toast]
+    [current_user, user_role, login, logout, show_toast]
   );
 
   return (

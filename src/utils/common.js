@@ -130,6 +130,15 @@ export const download_text_file = (file_name, file_content, mime_type = "text/pl
  * Map processing status keys to display labels and badge colors.
  */
 export const status_style_map = {
+  registered: { label_text: "Registered", badge_class: "bg-blue-50 text-blue-700 ring-blue-200" },
+  awaiting_approval: { label_text: "Awaiting Approval", badge_class: "bg-amber-50 text-amber-700 ring-amber-200" },
+  pending_verification: { label_text: "Pending Verification", badge_class: "bg-indigo-50 text-indigo-700 ring-indigo-200" },
+  verified: { label_text: "Verified", badge_class: "bg-teal-50 text-teal-700 ring-teal-200" },
+  outward_recorded: { label_text: "Outward Recorded", badge_class: "bg-sky-50 text-sky-700 ring-sky-200" },
+  partial: { label_text: "Partial Return", badge_class: "bg-orange-50 text-orange-700 ring-orange-200" },
+  returned: { label_text: "Returned", badge_class: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+  overdue: { label_text: "Overdue", badge_class: "bg-rose-50 text-rose-700 ring-rose-200" },
+  closed: { label_text: "Closed", badge_class: "bg-slate-100 text-slate-700 ring-slate-300" },
   scanned: { label_text: "Scanned", badge_class: "bg-sky-50 text-sky-700 ring-sky-200" },
   ocr_processing: { label_text: "OCR Processing", badge_class: "bg-indigo-50 text-indigo-700 ring-indigo-200" },
   pending_validation: { label_text: "Pending Validation", badge_class: "bg-amber-50 text-amber-700 ring-amber-200" },

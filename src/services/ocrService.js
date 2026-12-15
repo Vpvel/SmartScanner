@@ -7,6 +7,12 @@ import { io } from "socket.io-client";
 import { createWorker } from "tesseract.js";
 import { api_client, should_use_mock_api } from "./api";
 import {
+  get_local_document,
+  is_bridge_unreachable_error,
+  list_local_documents,
+  update_local_document,
+} from "./localStorageService";
+import {
   mock_get_document,
   mock_get_ocr_history,
   mock_update_document_ocr_result,
@@ -187,8 +193,10 @@ const finalize_document_ocr = (document_data, recognition_result) => {
       !document_data.document_title || document_data.document_title === "Untitled Scan"
         ? resolved_title
         : document_data.document_title,
-    category_key: "dynamic",
-    category_name: json_build.detected_title || "Dynamic Scan",
+    // Preserve the chosen D-drive folder/category instead of overwriting with "dynamic"
+    category_key: document_data.category_key || "material_inwards",
+    category_name: document_data.category_name || "Material Inwards",
+    detected_title: json_build.detected_title || "",
     processing_status: "pending_validation",
     ocr_confidence: recognition_result.confidence,
     extracted_text: recognition_result.ocr_text || "No text detected.",
@@ -297,16 +305,30 @@ export const process_cropped_region_ocr = async (cropped_image_url, on_progress)
 export const process_document_ocr = async (document_id, on_progress, options = {}) => {
   const engine_name = String(options.engine_name || "tesseract").toLowerCase();
   let source_document;
-  if (should_use_mock_api()) {
-    source_document = await mock_get_document(document_id);
-  } else {
-    const response_data = await api_client.get(`/documents/${document_id}`);
-    source_document = response_data.data;
+  let storage_mode = "local";
+
+  try {
+    source_document = await get_local_document(document_id);
+  } catch (error_data) {
+    if (!is_bridge_unreachable_error(error_data)) {
+      throw error_data;
+    }
+    if (should_use_mock_api()) {
+      storage_mode = "mock";
+      source_document = await mock_get_document(document_id);
+    } else {
+      storage_mode = "api";
+      const response_data = await api_client.get(`/documents/${document_id}`);
+      source_document = response_data.data;
+    }
   }
 
   try {
     const ocr_result = await run_ocr_on_document(source_document, on_progress, engine_name);
-    if (should_use_mock_api()) {
+    if (storage_mode === "local") {
+      return await update_local_document(document_id, ocr_result);
+    }
+    if (storage_mode === "mock") {
       return mock_update_document_ocr_result(document_id, ocr_result);
     }
     const response_data = await api_client.post(`/ocr/process`, {
@@ -325,19 +347,43 @@ export const process_document_ocr = async (document_id, on_progress, options = {
 };
 
 export const get_ocr_result = async (document_id) => {
-  if (should_use_mock_api()) {
-    return mock_get_document(document_id);
+  try {
+    return await get_local_document(document_id);
+  } catch (error_data) {
+    if (!is_bridge_unreachable_error(error_data)) {
+      throw error_data;
+    }
+    if (should_use_mock_api()) {
+      return mock_get_document(document_id);
+    }
+    const response_data = await api_client.get(`/ocr/results/${document_id}`);
+    return response_data.data;
   }
-  const response_data = await api_client.get(`/ocr/results/${document_id}`);
-  return response_data.data;
 };
 
 export const get_ocr_history = async () => {
-  if (should_use_mock_api()) {
-    return mock_get_ocr_history();
+  try {
+    const result = await list_local_documents({});
+    return (result.documents || [])
+      .filter((item) => item.ocr_engine || item.ocr_confidence > 0 || item.entry_source === "manual")
+      .slice(0, 20)
+      .map((item) => ({
+        history_id: `ocr_${item.document_id}`,
+        reference_number: item.reference_number,
+        stage_name: item.entry_source === "manual" ? "Manual Entry" : item.ocr_engine || "OCR Completed",
+        confidence_percent: item.ocr_confidence || 0,
+        processed_at: new Date(item.updated_at || item.scan_date).toLocaleString(),
+      }));
+  } catch (error_data) {
+    if (!is_bridge_unreachable_error(error_data)) {
+      throw error_data;
+    }
+    if (should_use_mock_api()) {
+      return mock_get_ocr_history();
+    }
+    const response_data = await api_client.get("/ocr/history");
+    return response_data.data;
   }
-  const response_data = await api_client.get("/ocr/history");
-  return response_data.data;
 };
 
 export const subscribe_ocr_progress = (document_id, on_progress) => {

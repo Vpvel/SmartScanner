@@ -5,7 +5,7 @@
  */
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Check, Copy, Crop, Download, ScanText, Table2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Check, Copy, Crop, Download, FolderOpen, ScanText, Table2, X, ZoomIn, ZoomOut } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
 import ConfidenceBar from "../components/common/ConfidenceBar";
@@ -17,6 +17,7 @@ import {
   update_extracted_fields,
   update_extracted_text,
 } from "../services/documentService";
+import { open_local_folder } from "../services/localStorageService";
 import { process_cropped_region_ocr } from "../services/ocrService";
 import { useAppContext } from "../context/AppContext";
 import {
@@ -170,14 +171,13 @@ export default function OcrReview() {
         parsed_fields = {};
       }
 
-      await update_extracted_text(document_id, ocr_text);
+      // Save OCR text and JSON together in one update to avoid duplicate audit entries
       const with_fields = await update_extracted_fields(document_id, {
-        ...parsed_fields,
         __extracted_text: ocr_text,
         __ocr_json: parsed_fields,
       });
       set_document_data(with_fields);
-      show_toast("OCR text and JSON saved", "success");
+      show_toast("OCR text and JSON saved to D: drive", "success");
     } catch (error_data) {
       logError("Failed to save OCR result", { error_message: error_data.message });
       show_toast("Unable to save OCR result", "error");
@@ -284,16 +284,33 @@ export default function OcrReview() {
     return <LoadingSpinner message_text="Loading OCR review..." />;
   }
 
+  const has_scan_image = Boolean(document_data.pages?.[0]?.image_url);
+  const is_manual_entry = document_data.entry_source === "manual";
+
   return (
     <div>
       <PageHeader
-        title_text="OCR Review"
-        subtitle_text={`${document_data.reference_number} · Fast OCR · crop → text → key1/key2/key3`}
+        title_text={is_manual_entry ? "Review Manual Entry" : "OCR Review"}
+        subtitle_text={`${document_data.reference_number} · ${document_data.category_name || "Uncategorized"}${document_data.storage_path ? ` · ${document_data.storage_path}` : ""}`}
         actions_slot={
           <>
+            {document_data.storage_path ? (
+              <Button
+                variant="secondary"
+                icon={FolderOpen}
+                onClick={() =>
+                  open_local_folder({ document_id: document_data.document_id }).catch(() =>
+                    show_toast("Bridge offline — cannot open folder", "error")
+                  )
+                }
+              >
+                Open Folder
+              </Button>
+            ) : null}
             <Button
               variant="secondary"
               icon={Crop}
+              is_disabled={!has_scan_image}
               onClick={() => {
                 set_is_crop_enabled((value) => !value);
                 if (is_crop_enabled) {
@@ -305,6 +322,7 @@ export default function OcrReview() {
             </Button>
             <Button
               icon={ScanText}
+              is_disabled={!has_scan_image}
               is_loading={is_region_ocr_running}
               onClick={handle_ocr_selected_area}
             >
@@ -352,7 +370,7 @@ export default function OcrReview() {
           </div>
 
           <div className="relative min-h-[420px] overflow-auto rounded-xl border border-slate-200 bg-slate-100 p-4">
-            {document_data.pages?.[0]?.image_url ? (
+            {has_scan_image ? (
               <ImageCropSelector
                 image_url={document_data.pages[0].image_url}
                 zoom_percent={zoom_percent}
@@ -361,13 +379,23 @@ export default function OcrReview() {
                 is_crop_enabled={is_crop_enabled && !is_region_ocr_running}
               />
             ) : (
-              <p className="py-20 text-center text-sm text-slate-500">No scan image available.</p>
+              <div className="py-20 text-center text-sm text-slate-500">
+                <p className="font-medium text-slate-700">
+                  {is_manual_entry ? "Manual Entry Record" : "No scan image available."}
+                </p>
+                <p className="mt-1 text-xs">
+                  {is_manual_entry
+                    ? "No scanned image is attached. Edit the text or JSON fields on the right and click Save Corrections."
+                    : "Scan a page and save the document to enable crop OCR."}
+                </p>
+              </div>
             )}
           </div>
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button
               icon={ScanText}
+              is_disabled={!has_scan_image}
               is_loading={is_region_ocr_running}
               onClick={handle_ocr_selected_area}
             >
