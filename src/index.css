@@ -1,0 +1,66 @@
+/**
+ * SmartScanner global styles and design tokens.
+ * Process: import Tailwind, define enterprise light-theme CSS variables,
+ * apply base typography and scrollbar styling for the dashboard shell.
+ */
+@import "tailwindcss";
+
+/* Enterprise light theme design tokens */
+:root {
+  --color_navy: #0b1f3a;
+  --color_navy_light: #132a4a;
+  --color_primary: #2563eb;
+  --color_primary_hover: #1d4ed8;
+  --color_bg: #f5f7fb;
+  --color_surface: #ffffff;
+  --color_border: #e2e8f0;
+  --color_text: #0f172a;
+  --color_muted: #64748b;
+  --color_success: #059669;
+  --color_warning: #d97706;
+  --color_danger: #dc2626;
+  --font_sans: "IBM Plex Sans", "DM Sans", system-ui, sans-serif;
+  --sidebar_width: 260px;
+}
+
+/* Base document styles */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font_sans);
+  background: var(--color_bg);
+  color: var(--color_text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle custom scrollbar for panels */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Utility helpers for scanner preview canvas */
+.scan_preview_grid {
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+  background-size: 24px 24px;
+}

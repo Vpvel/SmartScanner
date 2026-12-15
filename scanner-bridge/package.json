@@ -1,0 +1,15 @@
+{
+  "name": "smartscanner-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Windows TWAIN/WIA bridge for SmartScanner and Canon LiDE 300",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  }
+}
