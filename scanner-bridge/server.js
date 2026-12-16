@@ -35,6 +35,17 @@ import {
   set_app_setting,
   set_storage_mode,
 } from "./sqliteStore.js";
+import {
+  build_daily_bill_report,
+  get_mail_status,
+  load_mail_env,
+  send_daily_bill_report,
+  update_mail_config,
+  verify_smtp_connection,
+} from "./mailService.js";
+
+// Load untracked scanner-bridge/.env.local before reading SMTP credentials
+load_mail_env();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -306,6 +317,66 @@ app.get("/storage/sqlite/export", (_request, response) => {
   } catch (error_data) {
     console.error("[sqlite] export failed", error_data.message);
     response.status(500).json({ error_message: error_data.message });
+  }
+});
+
+// ---- Daily Bill Summary Email (Zoho Mail SMTP) routes ----
+
+app.get("/mail/status", async (request, response) => {
+  try {
+    const status = await get_mail_status(request.query?.date);
+    response.json(status);
+  } catch (error_data) {
+    console.error("[mail] status failed", error_data.message);
+    response.status(500).json({ error_message: error_data.message });
+  }
+});
+
+app.put("/mail/config", async (request, response) => {
+  try {
+    const config = await update_mail_config(request.body || {});
+    response.json({ config });
+  } catch (error_data) {
+    console.error("[mail] config update failed", error_data.message);
+    response.status(400).json({ error_message: error_data.message });
+  }
+});
+
+app.get("/mail/daily-report", async (request, response) => {
+  try {
+    const report = await build_daily_bill_report(request.query?.date);
+    response.json(report);
+  } catch (error_data) {
+    console.error("[mail] daily-report failed", error_data.message);
+    response.status(500).json({ error_message: error_data.message });
+  }
+});
+
+app.post("/mail/verify", async (_request, response) => {
+  try {
+    const result = await verify_smtp_connection();
+    response.json(result);
+  } catch (error_data) {
+    console.error("[mail] verify failed", error_data.message);
+    response.status(502).json({ ok: false, error_message: error_data.message });
+  }
+});
+
+app.post("/mail/send-daily-report", async (request, response) => {
+  try {
+    const result = await send_daily_bill_report({
+      report_date: request.body?.report_date,
+      to_emails: request.body?.to_emails,
+    });
+    console.log(
+      "[mail] daily report sent",
+      result.report_date,
+      `(${result.total_bills} bills)`
+    );
+    response.json(result);
+  } catch (error_data) {
+    console.error("[mail] send failed", error_data.message);
+    response.status(502).json({ sent: false, error_message: error_data.message });
   }
 });
 

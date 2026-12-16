@@ -4,7 +4,8 @@
  * and export Excel/PDF summaries for operations stakeholders.
  */
 import { useEffect, useState } from "react";
-import { Download, FileText } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Download, FileText, Mail, RefreshCw, Send } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -26,6 +27,11 @@ import {
   export_reports_pdf,
   get_report_data,
 } from "../services/reportService";
+import {
+  get_daily_bill_report,
+  send_daily_bill_report,
+} from "../services/mailService";
+import { get_today_iso_date } from "../constants/manualWorkflows";
 import { useAppContext } from "../context/AppContext";
 import { logError } from "../utils/common";
 import { Activity, Clock3, ShieldAlert } from "lucide-react";
@@ -34,13 +40,49 @@ export default function Reports() {
   const { show_toast } = useAppContext();
   const [is_loading, set_is_loading] = useState(true);
   const [report_data, set_report_data] = useState(null);
+  const [bill_date, set_bill_date] = useState(get_today_iso_date);
+  const [daily_bills, set_daily_bills] = useState(null);
+  const [is_sending_mail, set_is_sending_mail] = useState(false);
 
-  // Load analytics payload
+  const load_daily_bills = async (target_date = bill_date) => {
+    try {
+      const preview = await get_daily_bill_report(target_date);
+      set_daily_bills(preview);
+    } catch {
+      set_daily_bills(null);
+    }
+  };
+
+  const handle_send_daily_report = async () => {
+    set_is_sending_mail(true);
+    try {
+      const res = await send_daily_bill_report({ report_date: bill_date });
+      show_toast(
+        `Daily bill report emailed (${res.total_bills} bill${res.total_bills === 1 ? "" : "s"}) to ${res.recipients}`,
+        "success"
+      );
+    } catch (error_data) {
+      show_toast(
+        error_data.response?.data?.error_message ||
+          error_data.message ||
+          "Failed to send daily report email",
+        "error"
+      );
+    } finally {
+      set_is_sending_mail(false);
+    }
+  };
+
+  // Load analytics payload + today's bill count for mail tracking
   useEffect(() => {
     const load_reports = async () => {
       try {
-        const response_data = await get_report_data();
+        const [response_data, bill_preview] = await Promise.all([
+          get_report_data(),
+          get_daily_bill_report().catch(() => null),
+        ]);
         set_report_data(response_data);
+        set_daily_bills(bill_preview);
       } catch (error_data) {
         logError("Failed to load reports", { error_message: error_data.message });
       } finally {
@@ -89,6 +131,76 @@ export default function Reports() {
         <KpiCard label_text="Validation Pending" value_number={report_data.validation_pending_count} icon={ShieldAlert} accent_class="bg-amber-50 text-amber-600" />
         <KpiCard label_text="Avg Processing (sec)" value_number={report_data.avg_processing_seconds} icon={Clock3} accent_class="bg-blue-50 text-blue-600" />
       </div>
+
+      <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+              <Mail size={20} />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Daily Bill Tracking & Mail Report
+              </h2>
+              <p className="text-xs text-slate-500">
+                All categories except Vehicle Entry ·{" "}
+                <Link to="/settings" className="text-blue-600 underline hover:text-blue-700">
+                  Configure Zoho Mail in Settings
+                </Link>
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="date"
+              className="rounded-xl border border-slate-300 px-3 py-1.5 text-sm"
+              value={bill_date}
+              onChange={(event) => {
+                const next_date = event.target.value;
+                set_bill_date(next_date);
+                load_daily_bills(next_date);
+              }}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={RefreshCw}
+              onClick={() => load_daily_bills(bill_date)}
+            >
+              Refresh
+            </Button>
+            <Button
+              size="sm"
+              icon={Send}
+              is_loading={is_sending_mail}
+              onClick={handle_send_daily_report}
+            >
+              Send Daily Report Now
+            </Button>
+          </div>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-blue-700">
+              Total Bills ({bill_date})
+            </p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">
+              {daily_bills?.total_bills ?? 0}
+            </p>
+          </div>
+          {(daily_bills?.by_category || []).map((cat) => (
+            <div
+              key={cat.category_key}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3"
+            >
+              <p className="truncate text-[11px] font-medium uppercase tracking-wide text-slate-500">
+                {cat.category_name}
+              </p>
+              <p className="mt-1 text-2xl font-semibold text-slate-900">{cat.count}</p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       <div className="mt-6 grid gap-6 xl:grid-cols-2">
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

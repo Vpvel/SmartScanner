@@ -4,7 +4,18 @@
  * defaults; persist non-sensitive UI preferences in session memory only.
  */
 import { useEffect, useState } from "react";
-import { Database, Download, FolderOpen, HardDrive, RefreshCw, Save, Server } from "lucide-react";
+import {
+  Database,
+  Download,
+  FolderOpen,
+  HardDrive,
+  Mail,
+  RefreshCw,
+  Save,
+  Send,
+  Server,
+  ShieldCheck,
+} from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
 import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
@@ -20,6 +31,14 @@ import {
   get_unlimited_ocr_status,
   update_unlimited_ocr_config,
 } from "../services/ocrEngines/unlimitedOcr";
+import {
+  get_daily_bill_report,
+  get_mail_status,
+  send_daily_bill_report,
+  update_mail_config,
+  verify_mail_connection,
+} from "../services/mailService";
+import { get_today_iso_date } from "../constants/manualWorkflows";
 import { useAppContext } from "../context/AppContext";
 
 const STORAGE_MODE_OPTIONS = [
@@ -57,15 +76,29 @@ export default function Settings() {
     api_mode: "auto",
   });
   const [is_unlimited_busy, set_is_unlimited_busy] = useState(false);
+  const [mail_status, set_mail_status] = useState(null);
+  const [mail_form, set_mail_form] = useState({
+    smtp_host: "smtp.zoho.in",
+    smtp_port: 465,
+    smtp_user: "devops@skmegg.com",
+    from_email: "devops@skmegg.com",
+    to_emails: "devops@skmegg.com",
+    smtp_pass: "",
+  });
+  const [mail_report_date, set_mail_report_date] = useState(get_today_iso_date);
+  const [mail_preview, set_mail_preview] = useState(null);
+  const [mail_error, set_mail_error] = useState("");
+  const [is_mail_busy, set_is_mail_busy] = useState(false);
   const [storage_error, set_storage_error] = useState("");
   const [is_sqlite_busy, set_is_sqlite_busy] = useState(false);
 
   const load_storage_info = async () => {
     try {
-      const [info, sqlite_meta, uocr_meta] = await Promise.all([
+      const [info, sqlite_meta, uocr_meta, mail_meta] = await Promise.all([
         get_local_storage_info(),
         get_sqlite_status().catch(() => null),
         get_unlimited_ocr_status().catch(() => null),
+        get_mail_status(mail_report_date).catch(() => null),
       ]);
       set_storage_info(info);
       set_sqlite_status(sqlite_meta);
@@ -76,6 +109,21 @@ export default function Settings() {
           model_id: uocr_meta.model_id || "baidu/Unlimited-OCR",
           api_mode: uocr_meta.api_mode || "auto",
         });
+      }
+      if (mail_meta) {
+        set_mail_status(mail_meta);
+        set_mail_preview(mail_meta.today_summary || null);
+        if (mail_meta.config) {
+          set_mail_form((prev) => ({
+            ...prev,
+            smtp_host: mail_meta.config.smtp_host || "smtp.zoho.in",
+            smtp_port: mail_meta.config.smtp_port || 465,
+            smtp_user: mail_meta.config.smtp_user || "devops@skmegg.com",
+            from_email: mail_meta.config.from_email || "devops@skmegg.com",
+            to_emails: mail_meta.config.to_emails || "devops@skmegg.com",
+            smtp_pass: "",
+          }));
+        }
       }
       set_storage_error("");
     } catch {
@@ -89,10 +137,11 @@ export default function Settings() {
     let is_cancelled = false;
     const fetch_info = async () => {
       try {
-        const [info, sqlite_meta, uocr_meta] = await Promise.all([
+        const [info, sqlite_meta, uocr_meta, mail_meta] = await Promise.all([
           get_local_storage_info(),
           get_sqlite_status().catch(() => null),
           get_unlimited_ocr_status().catch(() => null),
+          get_mail_status().catch(() => null),
         ]);
         if (!is_cancelled) {
           set_storage_info(info);
@@ -104,6 +153,20 @@ export default function Settings() {
               model_id: uocr_meta.model_id || "baidu/Unlimited-OCR",
               api_mode: uocr_meta.api_mode || "auto",
             });
+          }
+          if (mail_meta) {
+            set_mail_status(mail_meta);
+            set_mail_preview(mail_meta.today_summary || null);
+            if (mail_meta.config) {
+              set_mail_form({
+                smtp_host: mail_meta.config.smtp_host || "smtp.zoho.in",
+                smtp_port: mail_meta.config.smtp_port || 465,
+                smtp_user: mail_meta.config.smtp_user || "devops@skmegg.com",
+                from_email: mail_meta.config.from_email || "devops@skmegg.com",
+                to_emails: mail_meta.config.to_emails || "devops@skmegg.com",
+                smtp_pass: "",
+              });
+            }
           }
           set_storage_error("");
         }
@@ -189,6 +252,89 @@ export default function Settings() {
       show_toast(error_data.message || "SQLite sync failed", "error");
     } finally {
       set_is_sqlite_busy(false);
+    }
+  };
+
+  const handle_save_mail_config = async () => {
+    set_is_mail_busy(true);
+    set_mail_error("");
+    try {
+      await update_mail_config({
+        smtp_host: mail_form.smtp_host,
+        smtp_port: Number(mail_form.smtp_port),
+        smtp_user: mail_form.smtp_user,
+        from_email: mail_form.from_email,
+        to_emails: mail_form.to_emails,
+        ...(mail_form.smtp_pass ? { smtp_pass: mail_form.smtp_pass } : {}),
+      });
+      const fresh_status = await get_mail_status(mail_report_date);
+      set_mail_status(fresh_status);
+      set_mail_preview(fresh_status.today_summary || null);
+      set_mail_form((prev) => ({ ...prev, smtp_pass: "" }));
+      show_toast("Zoho Mail settings saved locally", "success");
+    } catch (error_data) {
+      const msg = error_data.response?.data?.error_message || error_data.message || "Failed to save mail config";
+      set_mail_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_mail_busy(false);
+    }
+  };
+
+  const handle_verify_mail = async () => {
+    set_is_mail_busy(true);
+    set_mail_error("");
+    try {
+      const res = await verify_mail_connection();
+      show_toast(`SMTP login verified (${res.smtp_host}:${res.smtp_port})`, "success");
+    } catch (error_data) {
+      const msg = error_data.response?.data?.error_message || error_data.message || "SMTP verification failed";
+      set_mail_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_mail_busy(false);
+    }
+  };
+
+  const handle_preview_mail_report = async (target_date = mail_report_date) => {
+    set_is_mail_busy(true);
+    set_mail_error("");
+    try {
+      const preview = await get_daily_bill_report(target_date);
+      set_mail_preview(preview);
+    } catch (error_data) {
+      const msg = error_data.response?.data?.error_message || error_data.message || "Failed to load report preview";
+      set_mail_error(msg);
+    } finally {
+      set_is_mail_busy(false);
+    }
+  };
+
+  const handle_send_daily_mail = async () => {
+    set_is_mail_busy(true);
+    set_mail_error("");
+    try {
+      const res = await send_daily_bill_report({
+        report_date: mail_report_date,
+        to_emails: mail_form.to_emails,
+      });
+      const fresh_status = await get_mail_status(mail_report_date);
+      set_mail_status(fresh_status);
+      set_mail_preview(fresh_status.today_summary || null);
+      show_toast(
+        `Daily bill report sent (${res.total_bills} bill${res.total_bills === 1 ? "" : "s"}) to ${res.recipients}`,
+        "success"
+      );
+    } catch (error_data) {
+      const msg = error_data.response?.data?.error_message || error_data.message || "Failed to send report email";
+      set_mail_error(msg);
+      const fresh_status = await get_mail_status(mail_report_date).catch(() => null);
+      if (fresh_status) {
+        set_mail_status(fresh_status);
+      }
+      show_toast(msg, "error");
+    } finally {
+      set_is_mail_busy(false);
     }
   };
 
@@ -491,6 +637,232 @@ export default function Settings() {
             <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
               {unlimited_status.error_message}. See <code>unlimited-ocr-server/README.md</code> for setup on a 12 GB+ CUDA GPU.
             </p>
+          ) : null}
+        </section>
+
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                <Mail size={20} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Daily Bill Report Email (Zoho Mail)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Tracks daily bills across all categories except Vehicle Entry · Manual send via{" "}
+                  <code>{mail_form.smtp_host}:{mail_form.smtp_port}</code>
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
+                  mail_status?.config?.has_password
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-amber-50 text-amber-700"
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    mail_status?.config?.has_password ? "bg-emerald-500" : "bg-amber-500"
+                  }`}
+                />
+                {mail_status?.config?.has_password ? "Password Configured (Local)" : "Password Missing"}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={ShieldCheck}
+                is_loading={is_mail_busy}
+                onClick={handle_verify_mail}
+              >
+                Test Login
+              </Button>
+              <Button
+                size="sm"
+                icon={Save}
+                is_loading={is_mail_busy}
+                onClick={handle_save_mail_config}
+              >
+                Save Mail Config
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">SMTP Host</label>
+              <input
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={mail_form.smtp_host}
+                onChange={(event) =>
+                  set_mail_form((prev) => ({ ...prev, smtp_host: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">SMTP Port</label>
+              <input
+                type="number"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={mail_form.smtp_port}
+                onChange={(event) =>
+                  set_mail_form((prev) => ({ ...prev, smtp_port: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">
+                Sender / Zoho User
+              </label>
+              <input
+                type="email"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={mail_form.smtp_user}
+                onChange={(event) =>
+                  set_mail_form((prev) => ({
+                    ...prev,
+                    smtp_user: event.target.value,
+                    from_email: event.target.value,
+                  }))
+                }
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-medium text-slate-500">
+                Recipient Email(s) (comma-separated)
+              </label>
+              <input
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                placeholder="devops@skmegg.com, manager@skmegg.com"
+                value={mail_form.to_emails}
+                onChange={(event) =>
+                  set_mail_form((prev) => ({ ...prev, to_emails: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">
+                Update SMTP Password (local only)
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                placeholder={mail_status?.config?.has_password ? "Stored in .env.local" : "Enter password"}
+                value={mail_form.smtp_pass}
+                onChange={(event) =>
+                  set_mail_form((prev) => ({ ...prev, smtp_pass: event.target.value }))
+                }
+              />
+            </div>
+          </div>
+
+          <p className="mt-2 text-[11px] text-slate-500">
+            Credentials are stored strictly in untracked <code>scanner-bridge/.env.local</code>{" "}
+            (gitignored) and never saved in SQLite or pushed to GitHub. Rotate your password or use
+            a Zoho App-Specific Password if MFA is enabled.
+          </p>
+
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  Report Date
+                </label>
+                <input
+                  type="date"
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                  value={mail_report_date}
+                  onChange={(event) => {
+                    const next_date = event.target.value;
+                    set_mail_report_date(next_date);
+                    handle_preview_mail_report(next_date);
+                  }}
+                />
+              </div>
+              <div className="text-xs text-slate-700">
+                <p className="font-semibold text-slate-900">
+                  {mail_preview?.total_bills ?? 0} bill(s) recorded on {mail_report_date}
+                </p>
+                <p className="text-slate-500">
+                  Manual: {mail_preview?.manual_count ?? 0} · Scan: {mail_preview?.scan_count ?? 0} ·
+                  OCR Done: {mail_preview?.ocr_completed_count ?? 0}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={RefreshCw}
+                is_loading={is_mail_busy}
+                onClick={() => handle_preview_mail_report(mail_report_date)}
+              >
+                Refresh Count
+              </Button>
+              <Button
+                size="sm"
+                icon={Send}
+                is_loading={is_mail_busy}
+                onClick={handle_send_daily_mail}
+              >
+                Send Daily Report Now
+              </Button>
+            </div>
+          </div>
+
+          {mail_error ? (
+            <p className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {mail_error}
+            </p>
+          ) : null}
+
+          {Array.isArray(mail_status?.logs) && mail_status.logs.length > 0 ? (
+            <div className="mt-4 overflow-x-auto">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Recent Mail Delivery Log
+              </p>
+              <table className="min-w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2">Sent At</th>
+                    <th className="px-3 py-2">Report Date</th>
+                    <th className="px-3 py-2">Bills</th>
+                    <th className="px-3 py-2">Recipients</th>
+                    <th className="px-3 py-2">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mail_status.logs.slice(0, 8).map((log_item) => (
+                    <tr key={log_item.id} className="border-b border-slate-100 last:border-0">
+                      <td className="px-3 py-2 text-slate-600">
+                        {new Date(log_item.sent_at).toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-slate-700">{log_item.report_date}</td>
+                      <td className="px-3 py-2 font-semibold text-slate-800">
+                        {log_item.total_bills}
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">{log_item.recipients}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-medium ${
+                            log_item.status === "sent"
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-rose-50 text-rose-700"
+                          }`}
+                          title={log_item.error_message || ""}
+                        >
+                          {log_item.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ) : null}
         </section>
 

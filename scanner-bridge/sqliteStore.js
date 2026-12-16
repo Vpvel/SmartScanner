@@ -94,6 +94,19 @@ const get_db = () => {
       setting_value TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS mail_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      report_date TEXT NOT NULL,
+      recipients TEXT NOT NULL,
+      total_bills INTEGER DEFAULT 0,
+      status TEXT NOT NULL,
+      message_id TEXT DEFAULT '',
+      error_message TEXT DEFAULT '',
+      sent_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mail_logs_sent_at ON mail_logs(sent_at DESC);
   `);
 
   // Seed default mode as "both" so D: folders and SQLite stay in sync
@@ -403,4 +416,53 @@ export const prepare_sqlite_backup = () => {
   const db = get_db();
   db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
   return SQLITE_DB_PATH;
+};
+
+/**
+ * Record an outbound daily bill summary email attempt in SQLite mail_logs.
+ */
+export const add_mail_log = ({
+  report_date = "",
+  recipients = "",
+  total_bills = 0,
+  status = "sent",
+  message_id = "",
+  error_message = "",
+}) => {
+  const db = get_db();
+  const sent_at = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO mail_logs (report_date, recipients, total_bills, status, message_id, error_message, sent_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    String(report_date),
+    String(recipients),
+    Number(total_bills || 0),
+    String(status),
+    String(message_id || ""),
+    String(error_message || ""),
+    sent_at
+  );
+  return { report_date, recipients, total_bills, status, message_id, error_message, sent_at };
+};
+
+/**
+ * Fetch recent mail delivery logs sorted newest first.
+ */
+export const list_mail_logs = (limit_count = 20) => {
+  const db = get_db();
+  const safe_limit = Math.min(100, Math.max(1, Number(limit_count) || 20));
+  return db
+    .prepare("SELECT * FROM mail_logs ORDER BY id DESC LIMIT ?")
+    .all(safe_limit)
+    .map((row) => ({
+      id: row.id,
+      report_date: row.report_date,
+      recipients: row.recipients,
+      total_bills: Number(row.total_bills || 0),
+      status: row.status,
+      message_id: row.message_id || "",
+      error_message: row.error_message || "",
+      sent_at: row.sent_at,
+    }));
 };
