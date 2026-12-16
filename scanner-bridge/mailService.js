@@ -11,7 +11,14 @@ import path from "path";
 import { fileURLToPath } from "url";
 import nodemailer from "nodemailer";
 import { STORAGE_CATEGORIES, list_documents } from "./localStorage.js";
-import { add_mail_log, get_app_setting, list_mail_logs, set_app_setting } from "./sqliteStore.js";
+import {
+  add_mail_log,
+  get_app_setting,
+  get_storage_mode,
+  list_mail_logs,
+  set_app_setting,
+} from "./sqliteStore.js";
+import { add_mysql_mail_log } from "./mysqlStore.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -495,6 +502,16 @@ export const send_daily_bill_report = async ({ report_date, to_emails } = {}) =>
       message_id: info?.messageId || "",
       error_message: "",
     });
+    if (get_storage_mode() === "mysql") {
+      await add_mysql_mail_log({
+        report_date: report.report_date,
+        recipients: recipients_text,
+        total_bills: report.total_bills,
+        status: "sent",
+        message_id: info?.messageId || "",
+        error_message: "",
+      }).catch(() => {});
+    }
     return {
       sent: true,
       message_id: info?.messageId || "",

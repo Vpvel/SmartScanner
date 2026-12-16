@@ -1,0 +1,8 @@
+node_modules
+dist
+dist-ssr
+.git
+.env.docker
+scanner-bridge/.env.local
+unlimited-ocr-server/__pycache__
+*.log

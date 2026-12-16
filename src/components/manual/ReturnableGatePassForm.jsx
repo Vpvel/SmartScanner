@@ -3,7 +3,7 @@
  * Process: aligned headers, inline validations, positive quantity & returned-qty
  * checks, digital department approval, outward movement, and return tracking.
  */
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import Button from "../common/Button";
 import { DEPARTMENT_OPTIONS, UNIT_OPTIONS } from "../../constants/manualWorkflows";
 import { get_input_class } from "../../utils/manualValidation";
@@ -28,6 +28,10 @@ export default function ReturnableGatePassForm({
   on_clear_error,
   is_id_locked = true,
   is_generating_id = false,
+  is_generating_sge = false,
+  on_generate_gate_entry_no,
+  on_change_pass_type,
+  is_editing = false,
   vehicle_entries = [],
   on_select_gate_entry,
   pages,
@@ -35,6 +39,7 @@ export default function ReturnableGatePassForm({
   on_attachment_error,
   scan_context = null,
 }) {
+  const is_non_returnable = form_data.pass_type === "non_returnable";
   const items = Array.isArray(form_data.materials) && form_data.materials.length > 0
     ? form_data.materials
     : [create_rgp_row()];
@@ -73,18 +78,75 @@ export default function ReturnableGatePassForm({
 
   return (
     <div className="space-y-5">
+      {/* Gate Pass Type Selector: Returnable (RGP) vs Non-Returnable (NRGP) */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+          Gate Pass Type <span className="text-rose-500">*</span>
+        </p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            disabled={is_editing}
+            onClick={() =>
+              typeof on_change_pass_type === "function"
+                ? on_change_pass_type("returnable")
+                : set_field("pass_type", "returnable")
+            }
+            className={`flex flex-col rounded-xl border px-3.5 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-75 ${
+              !is_non_returnable
+                ? "border-orange-500 bg-orange-50 ring-2 ring-orange-200"
+                : "border-slate-200 bg-white hover:bg-slate-50"
+            }`}
+          >
+            <span className="text-xs font-semibold text-slate-900">
+              Returnable Gate Pass (RGP)
+            </span>
+            <span className="mt-0.5 text-[11px] text-slate-500">
+              Tracks return date, returned qty & overdue alerts
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={is_editing}
+            onClick={() =>
+              typeof on_change_pass_type === "function"
+                ? on_change_pass_type("non_returnable")
+                : set_field("pass_type", "non_returnable")
+            }
+            className={`flex flex-col rounded-xl border px-3.5 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-75 ${
+              is_non_returnable
+                ? "border-rose-500 bg-rose-50 ring-2 ring-rose-200"
+                : "border-slate-200 bg-white hover:bg-slate-50"
+            }`}
+          >
+            <span className="text-xs font-semibold text-slate-900">
+              Non-Returnable Gate Pass (NRGP)
+            </span>
+            <span className="mt-0.5 text-[11px] text-slate-500">
+              Saves to Material Outwards - Non-Returnable folder
+            </span>
+          </button>
+        </div>
+      </div>
+
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
           <label htmlFor="rgp-pass-no" className="mb-1 block text-xs font-medium text-slate-600">
-            Gate Pass No. (RGP)
+            {is_non_returnable ? "Non-Returnable Pass No. (NRGP)" : "Gate Pass No. (RGP)"}
           </label>
           <input
             id="rgp-pass-no"
             readOnly={is_id_locked}
-            placeholder={is_generating_id ? "Generating..." : "RGP-0001"}
+            placeholder={
+              is_generating_id ? "Generating..." : is_non_returnable ? "NRGP-0001" : "RGP-0001"
+            }
             className={get_input_class(
               false,
-              `border-orange-300 bg-orange-50/60 font-mono font-semibold text-orange-900 uppercase ${
+              `${
+                is_non_returnable
+                  ? "border-rose-300 bg-rose-50/60 text-rose-900"
+                  : "border-orange-300 bg-orange-50/60 text-orange-900"
+              } font-mono font-semibold uppercase ${
                 is_id_locked ? "cursor-not-allowed" : ""
               }`
             )}
@@ -95,26 +157,40 @@ export default function ReturnableGatePassForm({
 
         <div>
           <label htmlFor="rgp-gate-entry" className="mb-1 block text-xs font-medium text-slate-600">
-            Gate Entry No.{" "}
+            Gate Entry No. (Auto){" "}
             <span className="font-normal text-slate-400">
-              {vehicle_entries.length > 0 ? "(pick SGE to auto-fill)" : "(optional SGE-xxxx)"}
+              {vehicle_entries.length > 0 ? "(auto or pick SGE)" : "(auto SGE-xxxx)"}
             </span>
           </label>
-          <input
-            id="rgp-gate-entry"
-            list="rgp-sge-list"
-            data-field-key="gate_entry_no"
-            className={get_input_class(Boolean(errors.gate_entry_no), "font-mono uppercase")}
-            placeholder="e.g. SGE-0001"
-            value={form_data.gate_entry_no || ""}
-            onChange={(event) => {
-              const next_val = event.target.value.toUpperCase();
-              set_field("gate_entry_no", next_val);
-              if (typeof on_select_gate_entry === "function") {
-                on_select_gate_entry(next_val);
-              }
-            }}
-          />
+          <div className="flex gap-2">
+            <input
+              id="rgp-gate-entry"
+              list="rgp-sge-list"
+              data-field-key="gate_entry_no"
+              className={get_input_class(Boolean(errors.gate_entry_no), "font-mono uppercase")}
+              placeholder={is_generating_sge ? "Generating..." : "SGE-0001"}
+              value={form_data.gate_entry_no || ""}
+              onChange={(event) => {
+                const next_val = event.target.value.toUpperCase();
+                set_field("gate_entry_no", next_val);
+                if (typeof on_select_gate_entry === "function") {
+                  on_select_gate_entry(next_val);
+                }
+              }}
+            />
+            {typeof on_generate_gate_entry_no === "function" ? (
+              <button
+                type="button"
+                disabled={is_generating_sge}
+                onClick={on_generate_gate_entry_no}
+                className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                title="Auto-generate next sequential Gate Entry No. (SGE-xxxx)"
+              >
+                <RefreshCw size={13} className={is_generating_sge ? "animate-spin" : ""} />
+                Auto
+              </button>
+            ) : null}
+          </div>
           <datalist id="rgp-sge-list">
             {vehicle_entries.map((entry_item) => (
               <option key={entry_item.document_id} value={entry_item.reference_number}>
@@ -174,22 +250,24 @@ export default function ReturnableGatePassForm({
           <FieldError message={errors.purpose} />
         </div>
 
-        <div>
-          <label htmlFor="rgp-return-date" className="mb-1 block text-xs font-medium text-slate-600">
-            Expected Return Date <span className="text-rose-500">*</span>
-          </label>
-          <input
-            id="rgp-return-date"
-            data-field-key="expected_return_date"
-            type="date"
-            className={get_input_class(Boolean(errors.expected_return_date), "border-orange-300")}
-            value={form_data.expected_return_date || ""}
-            onChange={(event) => set_field("expected_return_date", event.target.value)}
-          />
-          <FieldError message={errors.expected_return_date} />
-        </div>
+        {!is_non_returnable ? (
+          <div>
+            <label htmlFor="rgp-return-date" className="mb-1 block text-xs font-medium text-slate-600">
+              Expected Return Date <span className="text-rose-500">*</span>
+            </label>
+            <input
+              id="rgp-return-date"
+              data-field-key="expected_return_date"
+              type="date"
+              className={get_input_class(Boolean(errors.expected_return_date), "border-orange-300")}
+              value={form_data.expected_return_date || ""}
+              onChange={(event) => set_field("expected_return_date", event.target.value)}
+            />
+            <FieldError message={errors.expected_return_date} />
+          </div>
+        ) : null}
 
-        <div>
+        <div className={is_non_returnable ? "sm:col-span-2" : ""}>
           <label htmlFor="rgp-vehicle" className="mb-1 block text-xs font-medium text-slate-600">
             Vehicle Number <span className="font-normal text-slate-400">(optional)</span>
           </label>
@@ -205,11 +283,28 @@ export default function ReturnableGatePassForm({
         </div>
       </div>
 
-      {/* Returnable material rows */}
-      <div className="overflow-hidden rounded-xl border border-orange-200 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-orange-100 bg-orange-50/70 px-4 py-3">
-          <p className="text-xs font-semibold uppercase tracking-wide text-orange-900">
-            Returnable Materials & Returned Qty <span className="text-rose-500">*</span>
+      {/* Material rows */}
+      <div
+        className={`overflow-hidden rounded-xl border bg-white ${
+          is_non_returnable ? "border-rose-200" : "border-orange-200"
+        }`}
+      >
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 ${
+            is_non_returnable
+              ? "border-rose-100 bg-rose-50/70"
+              : "border-orange-100 bg-orange-50/70"
+          }`}
+        >
+          <p
+            className={`text-xs font-semibold uppercase tracking-wide ${
+              is_non_returnable ? "text-rose-900" : "text-orange-900"
+            }`}
+          >
+            {is_non_returnable
+              ? "Non-Returnable Outward Materials"
+              : "Returnable Materials & Returned Qty"}{" "}
+            <span className="text-rose-500">*</span>
           </p>
           <Button size="sm" variant="secondary" icon={Plus} onClick={add_item}>
             Add Material
@@ -217,12 +312,18 @@ export default function ReturnableGatePassForm({
         </div>
 
         <div className="p-4">
-          <div className="mb-2 hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:grid md:grid-cols-[24px_minmax(0,2.4fr)_minmax(72px,0.85fr)_minmax(86px,0.9fr)_minmax(72px,0.8fr)_34px]">
+          <div
+            className={`mb-2 hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 md:grid ${
+              is_non_returnable
+                ? "md:grid-cols-[24px_minmax(0,2.8fr)_minmax(72px,0.9fr)_minmax(86px,0.95fr)_34px]"
+                : "md:grid-cols-[24px_minmax(0,2.4fr)_minmax(72px,0.85fr)_minmax(86px,0.9fr)_minmax(72px,0.8fr)_34px]"
+            }`}
+          >
             <span className="text-center">#</span>
             <span>Material / Tool / Asset <span className="text-rose-500">*</span></span>
             <span>Out Qty <span className="text-rose-500">*</span></span>
             <span>Unit</span>
-            <span>Returned</span>
+            {!is_non_returnable ? <span>Returned</span> : null}
             <span className="sr-only">Delete</span>
           </div>
 
@@ -236,7 +337,11 @@ export default function ReturnableGatePassForm({
               return (
                 <div
                   key={stable_key}
-                  className="grid grid-cols-2 items-start gap-2 rounded-xl border border-slate-100 bg-slate-50/60 p-3 md:grid-cols-[24px_minmax(0,2.4fr)_minmax(72px,0.85fr)_minmax(86px,0.9fr)_minmax(72px,0.8fr)_34px] md:rounded-none md:border-0 md:bg-transparent md:p-0"
+                  className={`grid grid-cols-2 items-start gap-2 rounded-xl border border-slate-100 bg-slate-50/60 p-3 md:grid md:rounded-none md:border-0 md:bg-transparent md:p-0 ${
+                    is_non_returnable
+                      ? "md:grid-cols-[24px_minmax(0,2.8fr)_minmax(72px,0.9fr)_minmax(86px,0.95fr)_34px]"
+                      : "md:grid-cols-[24px_minmax(0,2.4fr)_minmax(72px,0.85fr)_minmax(86px,0.9fr)_minmax(72px,0.8fr)_34px]"
+                  }`}
                 >
                   <div className="col-span-2 flex items-center justify-between md:col-span-1 md:h-10 md:justify-center">
                     <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-orange-100 text-xs font-semibold text-orange-800">
@@ -300,23 +405,25 @@ export default function ReturnableGatePassForm({
                     </select>
                   </div>
 
-                  <div className="col-span-2 min-w-0 md:col-span-1">
-                    <label className="mb-1 block text-[11px] font-medium text-slate-500 md:hidden">
-                      Returned
-                    </label>
-                    <input
-                      data-field-key={`materials.${index_number}.returned_qty`}
-                      type="number"
-                      inputMode="decimal"
-                      min="0"
-                      step="any"
-                      className={get_input_class(Boolean(ret_err), "text-right tabular-nums")}
-                      placeholder="0"
-                      value={item_row.returned_qty ?? "0"}
-                      onChange={(event) => update_item(index_number, "returned_qty", event.target.value)}
-                    />
-                    <FieldError message={ret_err} />
-                  </div>
+                  {!is_non_returnable ? (
+                    <div className="col-span-2 min-w-0 md:col-span-1">
+                      <label className="mb-1 block text-[11px] font-medium text-slate-500 md:hidden">
+                        Returned
+                      </label>
+                      <input
+                        data-field-key={`materials.${index_number}.returned_qty`}
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="any"
+                        className={get_input_class(Boolean(ret_err), "text-right tabular-nums")}
+                        placeholder="0"
+                        value={item_row.returned_qty ?? "0"}
+                        onChange={(event) => update_item(index_number, "returned_qty", event.target.value)}
+                      />
+                      <FieldError message={ret_err} />
+                    </div>
+                  ) : null}
 
                   <div className="hidden md:flex md:h-10 md:items-center md:justify-center">
                     <button
@@ -400,7 +507,7 @@ export default function ReturnableGatePassForm({
 
         <div>
           <label htmlFor="rgp-status" className="mb-1 block text-xs font-medium text-slate-600">
-            Return Status
+            {is_non_returnable ? "Dispatch Status" : "Return Status"}
           </label>
           <select
             id="rgp-status"
@@ -410,23 +517,33 @@ export default function ReturnableGatePassForm({
           >
             <option value="awaiting_approval">Awaiting Approval</option>
             <option value="approved">Approved (Ready for Outward)</option>
-            <option value="outward_recorded">Outward Recorded (Pending Return)</option>
-            <option value="partial">Partial Return</option>
-            <option value="returned">Returned</option>
-            <option value="overdue">Overdue</option>
+            <option value="outward_recorded">
+              {is_non_returnable ? "Outward Recorded" : "Outward Recorded (Pending Return)"}
+            </option>
+            {!is_non_returnable ? (
+              <>
+                <option value="partial">Partial Return</option>
+                <option value="returned">Returned</option>
+                <option value="overdue">Overdue</option>
+              </>
+            ) : null}
             <option value="closed">Closed</option>
           </select>
         </div>
 
         <div className="sm:col-span-2">
           <label htmlFor="rgp-notes" className="mb-1 block text-xs font-medium text-slate-600">
-            Return Tracking Notes
+            {is_non_returnable ? "Outward / Dispatch Notes" : "Return Tracking Notes"}
           </label>
           <textarea
             id="rgp-notes"
             rows={2}
             className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            placeholder="Condition of returned material, follow-up remarks"
+            placeholder={
+              is_non_returnable
+                ? "Dispatch remarks, scrap/disposal/transfer notes"
+                : "Condition of returned material, follow-up remarks"
+            }
             value={form_data.notes || ""}
             onChange={(event) => set_field("notes", event.target.value)}
           />

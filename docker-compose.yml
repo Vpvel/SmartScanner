@@ -1,0 +1,66 @@
+# SmartScanner Docker stack: MySQL 8.4 + SmartScanner Web UI (+ optional phpMyAdmin)
+# Usage:
+#   Copy-Item .env.docker.example .env.docker
+#   # Edit strong passwords in .env.docker
+#   docker compose --env-file .env.docker up -d
+# Optional phpMyAdmin UI:
+#   docker compose --env-file .env.docker --profile tools up -d
+#
+# Note: Keep `npm run bridge` running on the Windows host for USB WIA scanning
+# and D:\SKM OCR Smart Scanner image storage. It connects to MySQL at 127.0.0.1:3306.
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: smartscanner-mysql
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env.docker}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-smartscanner}
+      MYSQL_USER: ${MYSQL_USER:-smartscanner}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env.docker}
+    ports:
+      # Bind to localhost only so MySQL is not exposed on the LAN
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: smartscanner-web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  phpmyadmin:
+    image: phpmyadmin:5.2
+    container_name: smartscanner-phpmyadmin
+    restart: unless-stopped
+    profiles: ["tools"]
+    environment:
+      PMA_HOST: mysql
+      PMA_PORT: 3306
+    ports:
+      - "127.0.0.1:${PMA_PORT:-8081}:80"
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+volumes:
+  mysql_data:
+    name: smartscanner_mysql_data

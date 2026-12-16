@@ -14,6 +14,11 @@ import {
   list_sqlite_documents,
   upsert_sqlite_document,
 } from "./sqliteStore.js";
+import {
+  delete_mysql_document,
+  list_mysql_documents,
+  upsert_mysql_document,
+} from "./mysqlStore.js";
 
 // Default root on D: drive; override via LOCAL_STORAGE_ROOT env var if needed
 export const STORAGE_ROOT = path.resolve(
@@ -260,9 +265,13 @@ const hydrate_pages = async (doc_dir, pages_meta = []) => {
  * Compute automatic due / overdue return alert for Returnable Gate Pass records.
  */
 const compute_return_alert = (document_data = {}) => {
+  const is_non_returnable =
+    document_data.category_key === "material_outwards_non_returnable" ||
+    document_data.workflow_data?.pass_type === "non_returnable";
   const is_rgp =
-    document_data.category_key === "returnable_gate_pass" ||
-    document_data.workflow_type === "returnable_gate_pass";
+    !is_non_returnable &&
+    (document_data.category_key === "returnable_gate_pass" ||
+      document_data.workflow_type === "returnable_gate_pass");
   if (!is_rgp) {
     return { return_alert: "", days_to_return: null };
   }
@@ -358,7 +367,29 @@ const read_all_document_entries = async () => {
   const mode = get_storage_mode();
   let entries;
 
-  if (mode === "sqlite") {
+  if (mode === "mysql") {
+    const mysql_docs = await list_mysql_documents();
+    entries = mysql_docs.map((doc) => {
+      const category_item = resolve_category(doc.category_key);
+      const alert_meta = compute_return_alert({ ...doc, category_key: category_item.category_key });
+      const fallback_dir = ensure_inside_root(
+        path.join(STORAGE_ROOT, category_item.folder_name, `${sanitize_segment(doc.reference_number, "DOC")}__${doc.document_id}`)
+      );
+      return {
+        doc_dir: doc.storage_path ? ensure_inside_root(doc.storage_path) : fallback_dir,
+        category_item,
+        document: {
+          ...doc,
+          category_key: category_item.category_key,
+          category_name: doc.category_name || category_item.category_name,
+          folder_name: category_item.folder_name,
+          storage_path: doc.storage_path || fallback_dir,
+          return_alert: alert_meta.return_alert,
+          days_to_return: alert_meta.days_to_return,
+        },
+      };
+    });
+  } else if (mode === "sqlite") {
     const sqlite_docs = list_sqlite_documents();
     entries = sqlite_docs.map((doc) => {
       const category_item = resolve_category(doc.category_key);
@@ -405,6 +436,24 @@ export const sync_folders_to_sqlite = async () => {
   return {
     synced_count: folder_entries.length,
     db_path: SQLITE_DB_PATH,
+  };
+};
+
+/**
+ * Sync all active documents (from folders/SQLite) into MySQL 8.4.
+ */
+export const sync_records_to_mysql = async () => {
+  const current_mode = get_storage_mode();
+  const source_entries =
+    current_mode === "sqlite"
+      ? await read_all_document_entries()
+      : await read_folder_document_entries();
+  for (const entry_item of source_entries) {
+    await upsert_mysql_document(entry_item.document);
+  }
+  return {
+    synced_count: source_entries.length,
+    source_mode: current_mode,
   };
 };
 
@@ -598,7 +647,7 @@ const CATEGORY_REF_PREFIX = {
   material_inwards: "MIN",
   returnable_gate_pass: "RGP",
   egg_purchasing: "EGI",
-  material_outwards_non_returnable: "MON",
+  material_outwards_non_returnable: "NRGP",
   manual_entries: "MAN",
 };
 
@@ -618,10 +667,15 @@ export const save_document = async (document_payload = {}) => {
   let raw_ref = String(document_payload.reference_number || "").trim();
   let auto_id_reassigned = false;
   const workflow_type = document_payload.workflow_type || "";
-  const ref_prefix =
-    CATEGORY_REF_PREFIX[workflow_type] ||
-    CATEGORY_REF_PREFIX[category_item.category_key] ||
-    (entry_source === "manual" ? "MAN" : "REF");
+  const is_nrgp_entry =
+    workflow_type === "returnable_gate_pass" &&
+    (document_payload.workflow_data?.pass_type === "non_returnable" ||
+      category_item.category_key === "material_outwards_non_returnable");
+  const ref_prefix = is_nrgp_entry
+    ? "NRGP"
+    : CATEGORY_REF_PREFIX[workflow_type] ||
+      CATEGORY_REF_PREFIX[category_item.category_key] ||
+      (entry_source === "manual" ? "MAN" : "REF");
 
   // Enforce unique sequential auto-IDs for manual entries (prevents duplicate SGE/MIN/RGP/EGI/MAN)
   if (entry_source === "manual") {
@@ -649,6 +703,7 @@ export const save_document = async (document_payload = {}) => {
   const mode = get_storage_mode();
   const should_write_folder_json = mode === "both" || mode === "folder";
   const should_write_sqlite = mode === "both" || mode === "sqlite";
+  const should_write_mysql = mode === "mysql";
 
   const incoming_pages = Array.isArray(document_payload.pages) ? document_payload.pages : [];
   if (should_write_folder_json || incoming_pages.length > 0) {
@@ -760,6 +815,9 @@ export const save_document = async (document_payload = {}) => {
   if (should_write_sqlite) {
     upsert_sqlite_document(document_record);
   }
+  if (should_write_mysql) {
+    await upsert_mysql_document(document_record);
+  }
 
   const alert_meta = compute_return_alert(document_record);
   const hydrated_pages = await hydrate_pages(doc_dir, pages_meta);
@@ -822,6 +880,7 @@ export const update_document = async (document_id, update_payload = {}) => {
   const mode = get_storage_mode();
   const should_write_folder_json = mode === "both" || mode === "folder";
   const should_write_sqlite = mode === "both" || mode === "sqlite";
+  const should_write_mysql = mode === "mysql";
 
   // Rewrite page files only when caller supplies image data URLs
   let next_pages_meta = existing_doc.pages_meta || [];
@@ -880,6 +939,9 @@ export const update_document = async (document_id, update_payload = {}) => {
   if (should_write_sqlite) {
     upsert_sqlite_document(updated_record);
   }
+  if (should_write_mysql) {
+    await upsert_mysql_document(updated_record);
+  }
 
   const alert_meta = compute_return_alert(updated_record);
   const hydrated_pages = await hydrate_pages(target_doc_dir, next_pages_meta);
@@ -910,8 +972,12 @@ export const delete_document = async (document_id) => {
   if (await path_exists(safe_dir)) {
     await fs.rm(safe_dir, { recursive: true, force: true });
   }
-  if (get_storage_mode() !== "folder") {
+  const active_mode = get_storage_mode();
+  if (active_mode === "sqlite" || active_mode === "both") {
     delete_sqlite_document(document_id);
+  }
+  if (active_mode === "mysql") {
+    await delete_mysql_document(document_id);
   }
   return true;
 };

@@ -25,8 +25,13 @@ import {
   save_document,
   save_standalone_scan_image,
   sync_folders_to_sqlite,
+  sync_records_to_mysql,
   update_document,
 } from "./localStorage.js";
+import {
+  get_mysql_status,
+  update_mysql_config,
+} from "./mysqlStore.js";
 import {
   get_app_setting,
   get_sqlite_status,
@@ -284,9 +289,24 @@ app.get("/storage/sqlite/status", async (_request, response) => {
 
 app.put("/storage/settings", async (request, response) => {
   try {
-    const next_mode = set_storage_mode(request.body?.storage_mode);
-    // Automatically sync existing folder records when enabling SQLite
+    const requested_mode = String(request.body?.storage_mode || "").toLowerCase().trim();
     let synced_count = 0;
+
+    // Verify MySQL connectivity before switching active storage mode to mysql
+    if (requested_mode === "mysql") {
+      const mysql_state = await get_mysql_status();
+      if (!mysql_state.online) {
+        response.status(502).json({
+          error_message: `Cannot switch to MySQL — server offline: ${mysql_state.error_message}`,
+        });
+        return;
+      }
+      const sync_res = await sync_records_to_mysql();
+      synced_count = sync_res.synced_count;
+    }
+
+    const next_mode = set_storage_mode(requested_mode);
+    // Automatically sync existing folder records when enabling SQLite
     if (next_mode === "both" || next_mode === "sqlite") {
       const sync_res = await sync_folders_to_sqlite();
       synced_count = sync_res.synced_count;
@@ -296,6 +316,50 @@ app.put("/storage/settings", async (request, response) => {
   } catch (error_data) {
     console.error("[sqlite] update settings failed", error_data.message);
     response.status(400).json({ error_message: error_data.message });
+  }
+});
+
+// ---- MySQL (Docker) storage routes ----
+
+app.get("/storage/mysql/status", async (_request, response) => {
+  try {
+    const status = await get_mysql_status();
+    response.json(status);
+  } catch (error_data) {
+    console.error("[mysql] status failed", error_data.message);
+    response.status(500).json({ online: false, error_message: error_data.message });
+  }
+});
+
+app.put("/storage/mysql/config", async (request, response) => {
+  try {
+    const config = await update_mysql_config(request.body || {});
+    const status = await get_mysql_status();
+    response.json({ ...status, config });
+  } catch (error_data) {
+    console.error("[mysql] config update failed", error_data.message);
+    response.status(400).json({ error_message: error_data.message });
+  }
+});
+
+app.post("/storage/mysql/test", async (_request, response) => {
+  try {
+    const status = await get_mysql_status();
+    response.status(status.online ? 200 : 502).json(status);
+  } catch (error_data) {
+    console.error("[mysql] test failed", error_data.message);
+    response.status(502).json({ online: false, error_message: error_data.message });
+  }
+});
+
+app.post("/storage/mysql/sync", async (_request, response) => {
+  try {
+    const result = await sync_records_to_mysql();
+    const status = await get_mysql_status();
+    response.json({ ...result, status });
+  } catch (error_data) {
+    console.error("[mysql] sync failed", error_data.message);
+    response.status(502).json({ error_message: error_data.message });
   }
 });
 

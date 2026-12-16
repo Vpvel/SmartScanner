@@ -3,6 +3,7 @@
  * Process: aligned fields, numeric quantity validation, receiving verification
  * checks, optional slip/bill upload, and exit time on close.
  */
+import { RefreshCw } from "lucide-react";
 import { EGG_TYPE_OPTIONS } from "../../constants/manualWorkflows";
 import { get_input_class } from "../../utils/manualValidation";
 import AttachmentPicker from "./AttachmentPicker";
@@ -17,6 +18,8 @@ export default function EggInwardForm({
   on_clear_error,
   is_id_locked = true,
   is_generating_id = false,
+  is_generating_sge = false,
+  on_generate_gate_entry_no,
   vehicle_entries = [],
   on_select_gate_entry,
   pages,
@@ -58,26 +61,40 @@ export default function EggInwardForm({
 
         <div>
           <label htmlFor="eg-gate-entry" className="mb-1 block text-xs font-medium text-slate-600">
-            Gate Entry No.{" "}
+            Gate Entry No. (Auto){" "}
             <span className="font-normal text-slate-400">
-              {vehicle_entries.length > 0 ? "(pick SGE to auto-fill)" : "(optional SGE-xxxx)"}
+              {vehicle_entries.length > 0 ? "(auto or pick SGE)" : "(auto SGE-xxxx)"}
             </span>
           </label>
-          <input
-            id="eg-gate-entry"
-            list="eg-sge-list"
-            data-field-key="gate_entry_no"
-            className={get_input_class(Boolean(errors.gate_entry_no), "font-mono uppercase")}
-            placeholder="e.g. SGE-0001"
-            value={form_data.gate_entry_no || ""}
-            onChange={(event) => {
-              const next_val = event.target.value.toUpperCase();
-              set_field("gate_entry_no", next_val);
-              if (typeof on_select_gate_entry === "function") {
-                on_select_gate_entry(next_val);
-              }
-            }}
-          />
+          <div className="flex gap-2">
+            <input
+              id="eg-gate-entry"
+              list="eg-sge-list"
+              data-field-key="gate_entry_no"
+              className={get_input_class(Boolean(errors.gate_entry_no), "font-mono uppercase")}
+              placeholder={is_generating_sge ? "Generating..." : "SGE-0001"}
+              value={form_data.gate_entry_no || ""}
+              onChange={(event) => {
+                const next_val = event.target.value.toUpperCase();
+                set_field("gate_entry_no", next_val);
+                if (typeof on_select_gate_entry === "function") {
+                  on_select_gate_entry(next_val);
+                }
+              }}
+            />
+            {typeof on_generate_gate_entry_no === "function" ? (
+              <button
+                type="button"
+                disabled={is_generating_sge}
+                onClick={on_generate_gate_entry_no}
+                className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                title="Auto-generate next sequential Gate Entry No. (SGE-xxxx)"
+              >
+                <RefreshCw size={13} className={is_generating_sge ? "animate-spin" : ""} />
+                Auto
+              </button>
+            ) : null}
+          </div>
           <datalist id="eg-sge-list">
             {vehicle_entries.map((entry_item) => (
               <option key={entry_item.document_id} value={entry_item.reference_number}>

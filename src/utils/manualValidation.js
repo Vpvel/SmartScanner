@@ -170,6 +170,7 @@ export const validate_workflow_fields = (workflow_key, form_data = {}, options =
       set_error("exit_time", "Exit time is required when closing the transaction.");
     }
   } else if (workflow_key === "returnable_gate_pass") {
+    const is_non_returnable = form_data.pass_type === "non_returnable";
     const gate_no = String(form_data.gate_entry_no || "").trim();
     const issued_to = String(form_data.issued_to || "").trim();
     const purpose = String(form_data.purpose || "").trim();
@@ -185,10 +186,12 @@ export const validate_workflow_fields = (workflow_key, form_data = {}, options =
     if (!purpose) {
       set_error("purpose", "Purpose is required.");
     }
-    if (!expected_date) {
-      set_error("expected_return_date", "Expected return date is required.");
-    } else if (!is_editing && expected_date < today) {
-      set_error("expected_return_date", "Expected return date cannot be in the past.");
+    if (!is_non_returnable) {
+      if (!expected_date) {
+        set_error("expected_return_date", "Expected return date is required.");
+      } else if (!is_editing && expected_date < today) {
+        set_error("expected_return_date", "Expected return date cannot be in the past.");
+      }
     }
     if (vehicle && !VEHICLE_PATTERN.test(vehicle)) {
       set_error("vehicle_number", "Enter a valid vehicle number.");
@@ -207,15 +210,17 @@ export const validate_workflow_fields = (workflow_key, form_data = {}, options =
       if (qty_val === null || Number.isNaN(qty_val) || qty_val <= 0) {
         set_error(`materials.${idx}.quantity`, "Must be > 0.");
       }
-      if (ret_val !== null && (Number.isNaN(ret_val) || ret_val < 0)) {
-        set_error(`materials.${idx}.returned_qty`, "Cannot be negative.");
-      } else if (
-        ret_val !== null &&
-        qty_val !== null &&
-        !Number.isNaN(qty_val) &&
-        ret_val > qty_val
-      ) {
-        set_error(`materials.${idx}.returned_qty`, "Cannot exceed Out Qty.");
+      if (!is_non_returnable) {
+        if (ret_val !== null && (Number.isNaN(ret_val) || ret_val < 0)) {
+          set_error(`materials.${idx}.returned_qty`, "Cannot be negative.");
+        } else if (
+          ret_val !== null &&
+          qty_val !== null &&
+          !Number.isNaN(qty_val) &&
+          ret_val > qty_val
+        ) {
+          set_error(`materials.${idx}.returned_qty`, "Cannot exceed Out Qty.");
+        }
       }
     });
 

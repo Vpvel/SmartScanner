@@ -21,10 +21,14 @@ import Button from "../components/common/Button";
 import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
 import {
   get_local_storage_info,
+  get_mysql_status,
   get_sqlite_export_url,
   get_sqlite_status,
   open_local_folder,
   sync_folders_to_sqlite,
+  sync_records_to_mysql,
+  test_mysql_connection,
+  update_mysql_config,
   update_storage_mode,
 } from "../services/localStorageService";
 import {
@@ -56,6 +60,11 @@ const STORAGE_MODE_OPTIONS = [
     value: "folder",
     title: "D: Folders Only",
     description: "Saves JSON and image files inside category folders without writing to SQLite.",
+  },
+  {
+    value: "mysql",
+    title: "MySQL (Docker) + Images",
+    description: "Stores all records and line items inside Dockerized MySQL 8.4; images stay on D: drive.",
   },
 ];
 
@@ -91,17 +100,41 @@ export default function Settings() {
   const [is_mail_busy, set_is_mail_busy] = useState(false);
   const [storage_error, set_storage_error] = useState("");
   const [is_sqlite_busy, set_is_sqlite_busy] = useState(false);
+  const [mysql_status, set_mysql_status] = useState(null);
+  const [mysql_form, set_mysql_form] = useState({
+    host: "127.0.0.1",
+    port: 3306,
+    database: "smartscanner",
+    user: "smartscanner",
+    password: "",
+  });
+  const [mysql_error, set_mysql_error] = useState("");
+  const [is_mysql_busy, set_is_mysql_busy] = useState(false);
 
   const load_storage_info = async () => {
     try {
-      const [info, sqlite_meta, uocr_meta, mail_meta] = await Promise.all([
+      const [info, sqlite_meta, uocr_meta, mail_meta, mysql_meta] = await Promise.all([
         get_local_storage_info(),
         get_sqlite_status().catch(() => null),
         get_unlimited_ocr_status().catch(() => null),
         get_mail_status(mail_report_date).catch(() => null),
+        get_mysql_status().catch(() => null),
       ]);
       set_storage_info(info);
       set_sqlite_status(sqlite_meta);
+      if (mysql_meta) {
+        set_mysql_status(mysql_meta);
+        if (mysql_meta.config) {
+          set_mysql_form((prev) => ({
+            ...prev,
+            host: mysql_meta.config.host || "127.0.0.1",
+            port: mysql_meta.config.port || 3306,
+            database: mysql_meta.config.database || "smartscanner",
+            user: mysql_meta.config.user || "smartscanner",
+            password: "",
+          }));
+        }
+      }
       if (uocr_meta) {
         set_unlimited_status(uocr_meta);
         set_unlimited_form({
@@ -137,15 +170,28 @@ export default function Settings() {
     let is_cancelled = false;
     const fetch_info = async () => {
       try {
-        const [info, sqlite_meta, uocr_meta, mail_meta] = await Promise.all([
+        const [info, sqlite_meta, uocr_meta, mail_meta, mysql_meta] = await Promise.all([
           get_local_storage_info(),
           get_sqlite_status().catch(() => null),
           get_unlimited_ocr_status().catch(() => null),
           get_mail_status().catch(() => null),
+          get_mysql_status().catch(() => null),
         ]);
         if (!is_cancelled) {
           set_storage_info(info);
           set_sqlite_status(sqlite_meta);
+          if (mysql_meta) {
+            set_mysql_status(mysql_meta);
+            if (mysql_meta.config) {
+              set_mysql_form({
+                host: mysql_meta.config.host || "127.0.0.1",
+                port: mysql_meta.config.port || 3306,
+                database: mysql_meta.config.database || "smartscanner",
+                user: mysql_meta.config.user || "smartscanner",
+                password: "",
+              });
+            }
+          }
           if (uocr_meta) {
             set_unlimited_status(uocr_meta);
             set_unlimited_form({
@@ -252,6 +298,66 @@ export default function Settings() {
       show_toast(error_data.message || "SQLite sync failed", "error");
     } finally {
       set_is_sqlite_busy(false);
+    }
+  };
+
+  const handle_save_mysql_config = async () => {
+    set_is_mysql_busy(true);
+    set_mysql_error("");
+    try {
+      const res = await update_mysql_config({
+        host: mysql_form.host,
+        port: Number(mysql_form.port),
+        database: mysql_form.database,
+        user: mysql_form.user,
+        ...(mysql_form.password ? { password: mysql_form.password } : {}),
+      });
+      set_mysql_status(res);
+      set_mysql_form((prev) => ({ ...prev, password: "" }));
+      show_toast(
+        res.online ? "MySQL config saved & connected" : "MySQL config saved (server offline)",
+        res.online ? "success" : "info"
+      );
+    } catch (error_data) {
+      const msg = error_data.response?.data?.error_message || error_data.message || "Failed to save MySQL config";
+      set_mysql_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_mysql_busy(false);
+    }
+  };
+
+  const handle_test_mysql = async () => {
+    set_is_mysql_busy(true);
+    set_mysql_error("");
+    try {
+      const res = await test_mysql_connection();
+      set_mysql_status(res);
+      show_toast(`Connected to MySQL ${res.version || ""}`.trim(), "success");
+    } catch (error_data) {
+      const payload = error_data.response?.data;
+      if (payload) set_mysql_status(payload);
+      const msg = payload?.error_message || error_data.message || "MySQL connection failed";
+      set_mysql_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_mysql_busy(false);
+    }
+  };
+
+  const handle_sync_mysql = async () => {
+    set_is_mysql_busy(true);
+    set_mysql_error("");
+    try {
+      const res = await sync_records_to_mysql();
+      if (res.status) set_mysql_status(res.status);
+      show_toast(`Synced ${res.synced_count} record(s) to MySQL`, "success");
+    } catch (error_data) {
+      const msg = error_data.response?.data?.error_message || error_data.message || "MySQL sync failed";
+      set_mysql_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_mysql_busy(false);
     }
   };
 
@@ -512,7 +618,7 @@ export default function Settings() {
             </div>
           ) : null}
 
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             {STORAGE_MODE_OPTIONS.map((option_item) => {
               const is_selected = (sqlite_status?.storage_mode || "both") === option_item.value;
               return (
@@ -542,6 +648,164 @@ export default function Settings() {
               );
             })}
           </div>
+        </section>
+
+        {/* MySQL 8.4 (Docker) Database Configuration */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-50 text-cyan-700">
+                <Database size={20} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  MySQL 8.4 Database (Docker)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Run MySQL in Docker via <code>docker-compose.yml</code> while{" "}
+                  <code>scanner-bridge</code> keeps WIA scanning & D: drive images native on Windows.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
+                  mysql_status?.online
+                    ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                    : "bg-amber-50 text-amber-700 ring-amber-200"
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    mysql_status?.online ? "bg-emerald-500" : "bg-amber-500"
+                  }`}
+                />
+                {mysql_status?.online
+                  ? `Online${mysql_status.version ? ` (${mysql_status.version})` : ""}`
+                  : "Offline"}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={RefreshCw}
+                is_loading={is_mysql_busy}
+                onClick={handle_test_mysql}
+              >
+                Test MySQL
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={Database}
+                is_loading={is_mysql_busy}
+                onClick={handle_sync_mysql}
+              >
+                Sync Records → MySQL
+              </Button>
+              <Button
+                size="sm"
+                icon={Save}
+                is_loading={is_mysql_busy}
+                onClick={handle_save_mysql_config}
+              >
+                Save MySQL Config
+              </Button>
+            </div>
+          </div>
+
+          {mysql_status?.online ? (
+            <div className="mb-4 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">Documents</p>
+                <p className="mt-0.5 text-sm font-semibold text-slate-800 tabular-nums">
+                  {mysql_status.document_count}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">Material Rows</p>
+                <p className="mt-0.5 text-sm font-semibold text-slate-800 tabular-nums">
+                  {mysql_status.material_item_count}
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500">Mail Logs</p>
+                <p className="mt-0.5 text-sm font-semibold text-slate-800 tabular-nums">
+                  {mysql_status.mail_log_count}
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="grid gap-3 md:grid-cols-5">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">Host</label>
+              <input
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={mysql_form.host}
+                onChange={(event) =>
+                  set_mysql_form((prev) => ({ ...prev, host: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">Port</label>
+              <input
+                type="number"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={mysql_form.port}
+                onChange={(event) =>
+                  set_mysql_form((prev) => ({ ...prev, port: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">Database</label>
+              <input
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={mysql_form.database}
+                onChange={(event) =>
+                  set_mysql_form((prev) => ({ ...prev, database: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">Username</label>
+              <input
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={mysql_form.user}
+                onChange={(event) =>
+                  set_mysql_form((prev) => ({ ...prev, user: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">
+                Password (local only)
+              </label>
+              <input
+                type="password"
+                autoComplete="new-password"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                placeholder={mysql_status?.config?.has_password ? "Stored in .env.local" : "Enter MYSQL_PASSWORD"}
+                value={mysql_form.password}
+                onChange={(event) =>
+                  set_mysql_form((prev) => ({ ...prev, password: event.target.value }))
+                }
+              />
+            </div>
+          </div>
+
+          <p className="mt-2 text-[11px] text-slate-500">
+            Start Docker stack:{" "}
+            <code>Copy-Item .env.docker.example .env.docker; docker compose --env-file .env.docker up -d</code>{" "}
+            · Password is saved strictly in gitignored <code>scanner-bridge/.env.local</code>.
+          </p>
+
+          {mysql_error || (mysql_status?.error_message && !mysql_status.online) ? (
+            <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              {mysql_error || mysql_status.error_message}. See <code>docker/README.md</code> for setup instructions.
+            </p>
+          ) : null}
         </section>
 
         {/* Unlimited-OCR (baidu/Unlimited-OCR) server configuration */}

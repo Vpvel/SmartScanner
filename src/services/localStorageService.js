@@ -192,3 +192,37 @@ export const sync_folders_to_sqlite = async () => {
  * Direct download URL for a WAL-checkpointed backup of smartscanner.db.
  */
 export const get_sqlite_export_url = () => `${scanner_bridge_url}/storage/sqlite/export`;
+
+/**
+ * Check live Docker MySQL connection status, schema version, and row counts.
+ */
+export const get_mysql_status = async () => {
+  const response_data = await storage_client.get("/storage/mysql/status", { timeout: 6000 });
+  return response_data.data;
+};
+
+/**
+ * Save MySQL connection settings (optional password goes strictly to .env.local).
+ */
+export const update_mysql_config = async (payload) => {
+  const response_data = await storage_client.put("/storage/mysql/config", payload, {
+    timeout: 8000,
+  });
+  return response_data.data;
+};
+
+/**
+ * Test live MySQL connectivity via the bridge.
+ */
+export const test_mysql_connection = async () => {
+  const response_data = await storage_client.post("/storage/mysql/test", {}, { timeout: 10000 });
+  return response_data.data;
+};
+
+/**
+ * Copy all current D-drive / SQLite records into MySQL.
+ */
+export const sync_records_to_mysql = async () => {
+  const response_data = await storage_client.post("/storage/mysql/sync", {}, { timeout: 30000 });
+  return response_data.data;
+};

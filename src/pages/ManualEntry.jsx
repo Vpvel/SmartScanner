@@ -124,6 +124,7 @@ const get_default_form_state = (workflow_key, generated_ref = "") => {
   }
   if (workflow_key === "returnable_gate_pass") {
     return {
+      pass_type: "returnable",
       pass_number: generated_ref,
       gate_entry_no: "",
       issued_to: "",
@@ -237,6 +238,7 @@ export default function ManualEntry() {
   const [field_errors, set_field_errors] = useState({});
   const [is_id_locked, set_is_id_locked] = useState(true);
   const [is_generating_id, set_is_generating_id] = useState(true);
+  const [is_generating_sge, set_is_generating_sge] = useState(false);
   const [is_saving, set_is_saving] = useState(false);
   const [last_saved_doc, set_last_saved_doc] = useState(null);
   const [show_json_preview, set_show_json_preview] = useState(false);
@@ -271,10 +273,17 @@ export default function ManualEntry() {
     [active_tab]
   );
 
+  const is_non_returnable_pass =
+    active_tab === "returnable_gate_pass" && form_data.pass_type === "non_returnable";
+
   const effective_category_key =
     active_tab === "manual_entries"
       ? form_data.target_category_key || "manual_entries"
-      : active_tab_meta.category_key;
+      : is_non_returnable_pass
+        ? "material_outwards_non_returnable"
+        : active_tab_meta.category_key;
+
+  const active_ref_prefix = is_non_returnable_pass ? "NRGP" : active_tab_meta.reference_prefix;
 
   const target_folder_path = useMemo(
     () => get_category_folder_path(effective_category_key, storage_info?.storage_root),
@@ -302,19 +311,41 @@ export default function ManualEntry() {
     return build_snapshot_from_fields(clean_workflow);
   }, [active_tab, form_data]);
 
+  const fetch_tab_recent_records = async (tab_key) => {
+    if (tab_key === "returnable_gate_pass") {
+      const [rgp_list, nrgp_list] = await Promise.all([
+        search_documents({ category_key: "returnable_gate_pass" }).catch(() => ({ documents: [] })),
+        search_documents({ category_key: "material_outwards_non_returnable" }).catch(() => ({
+          documents: [],
+        })),
+      ]);
+      const combined = [...(rgp_list.documents || []), ...(nrgp_list.documents || [])];
+      combined.sort(
+        (a, b) =>
+          new Date(b.scan_date || b.updated_at || 0).getTime() -
+          new Date(a.scan_date || a.updated_at || 0).getTime()
+      );
+      return combined.slice(0, 25);
+    }
+    const docs_res = await search_documents({ category_key: tab_key }).catch(() => ({
+      documents: [],
+    }));
+    return (docs_res.documents || []).slice(0, 25);
+  };
+
   const refresh_sidebar_data = async (tab_key = active_tab) => {
     set_is_loading_records(true);
     try {
-      const [info_res, docs_res, ve_res, rgp_res, uocr_res] = await Promise.all([
+      const [info_res, recent_list, ve_res, rgp_res, uocr_res] = await Promise.all([
         get_local_storage_info().catch(() => null),
-        search_documents({ category_key: tab_key }).catch(() => ({ documents: [] })),
+        fetch_tab_recent_records(tab_key),
         search_documents({ category_key: "vehicle_entry" }).catch(() => ({ documents: [] })),
         search_documents({ category_key: "returnable_gate_pass" }).catch(() => ({ documents: [] })),
         get_unlimited_ocr_status().catch(() => null),
       ]);
       set_storage_info(info_res);
       set_unlimited_status(uocr_res);
-      set_recent_records((docs_res.documents || []).slice(0, 25));
+      set_recent_records(recent_list);
       set_vehicle_entries((ve_res.documents || []).slice(0, 25));
       set_return_alerts(
         (rgp_res.documents || []).filter(
@@ -326,23 +357,30 @@ export default function ManualEntry() {
     }
   };
 
-  // Load next sequential unique ID + live sidebar data whenever active tab changes
+  // Load next sequential unique ID (+ SGE Gate Entry No.) & live sidebar data on tab change
   useEffect(() => {
     let is_cancelled = false;
+    const needs_sge_auto =
+      active_tab !== "vehicle_entry" && active_tab !== "manual_entries";
     const init = async () => {
       set_is_generating_id(true);
-      const [next_ref, info_res, docs_res, ve_res, rgp_res, uocr_res] = await Promise.all([
-        fetch_next_ref_safe(active_tab_meta.reference_prefix),
-        get_local_storage_info().catch(() => null),
-        search_documents({ category_key: active_tab }).catch(() => ({ documents: [] })),
-        search_documents({ category_key: "vehicle_entry" }).catch(() => ({ documents: [] })),
-        search_documents({ category_key: "returnable_gate_pass" }).catch(() => ({ documents: [] })),
-        get_unlimited_ocr_status().catch(() => null),
-      ]);
+      if (needs_sge_auto) set_is_generating_sge(true);
+      const [next_ref, next_sge, info_res, recent_list, ve_res, rgp_res, uocr_res] =
+        await Promise.all([
+          fetch_next_ref_safe(active_ref_prefix),
+          needs_sge_auto ? fetch_next_ref_safe("SGE") : Promise.resolve(""),
+          get_local_storage_info().catch(() => null),
+          fetch_tab_recent_records(active_tab),
+          search_documents({ category_key: "vehicle_entry" }).catch(() => ({ documents: [] })),
+          search_documents({ category_key: "returnable_gate_pass" }).catch(() => ({
+            documents: [],
+          })),
+          get_unlimited_ocr_status().catch(() => null),
+        ]);
       if (is_cancelled) return;
       set_storage_info(info_res);
       set_unlimited_status(uocr_res);
-      set_recent_records((docs_res.documents || []).slice(0, 25));
+      set_recent_records(recent_list);
       set_vehicle_entries((ve_res.documents || []).slice(0, 25));
       set_return_alerts(
         (rgp_res.documents || []).filter(
@@ -351,9 +389,14 @@ export default function ManualEntry() {
       );
       set_form_data((previous_data) => {
         if (editing_doc) return previous_data;
-        return apply_ref_to_form(active_tab, previous_data, next_ref);
+        const with_main = apply_ref_to_form(active_tab, previous_data, next_ref);
+        if (needs_sge_auto && next_sge && !String(with_main.gate_entry_no || "").trim()) {
+          return { ...with_main, gate_entry_no: next_sge };
+        }
+        return with_main;
       });
       set_is_generating_id(false);
+      set_is_generating_sge(false);
     };
     init();
     return () => {
@@ -366,6 +409,10 @@ export default function ManualEntry() {
   const switch_tab = async (next_tab_key, prefill_data = null) => {
     const next_meta =
       MANUAL_WORKFLOW_TABS.find((item) => item.key === next_tab_key) || MANUAL_WORKFLOW_TABS[0];
+    const needs_sge_auto =
+      next_tab_key !== "vehicle_entry" &&
+      next_tab_key !== "manual_entries" &&
+      !String(prefill_data?.gate_entry_no || "").trim();
     set_active_tab(next_tab_key);
     set_search_params({ tab: next_tab_key });
     set_editing_doc(null);
@@ -373,13 +420,24 @@ export default function ManualEntry() {
     set_field_errors({});
     set_is_id_locked(true);
     set_is_generating_id(true);
+    if (needs_sge_auto) set_is_generating_sge(true);
     set_recent_search("");
     const fresh_form = get_default_form_state(next_tab_key, "");
     set_form_data(prefill_data ? { ...fresh_form, ...prefill_data } : fresh_form);
 
-    const generated_ref = await fetch_next_ref_safe(next_meta.reference_prefix);
-    set_form_data((prev) => apply_ref_to_form(next_tab_key, prev, generated_ref));
+    const [generated_ref, generated_sge] = await Promise.all([
+      fetch_next_ref_safe(next_meta.reference_prefix),
+      needs_sge_auto ? fetch_next_ref_safe("SGE") : Promise.resolve(""),
+    ]);
+    set_form_data((prev) => {
+      const with_main = apply_ref_to_form(next_tab_key, prev, generated_ref);
+      if (needs_sge_auto && generated_sge && !String(with_main.gate_entry_no || "").trim()) {
+        return { ...with_main, gate_entry_no: generated_sge };
+      }
+      return with_main;
+    });
     set_is_generating_id(false);
+    set_is_generating_sge(false);
   };
 
   const handle_regenerate_id = async () => {
@@ -387,7 +445,7 @@ export default function ManualEntry() {
       return;
     }
     set_is_generating_id(true);
-    const next_ref = await fetch_next_ref_safe(active_tab_meta.reference_prefix);
+    const next_ref = await fetch_next_ref_safe(active_ref_prefix);
     set_form_data((prev) => apply_ref_to_form(active_tab, prev, next_ref));
     set_is_generating_id(false);
     clear_field_error("gate_entry_no");
@@ -395,16 +453,81 @@ export default function ManualEntry() {
     show_toast(`Auto-generated ${next_ref}`, "success");
   };
 
+  const handle_change_pass_type = async (next_pass_type) => {
+    if (editing_doc || form_data.pass_type === next_pass_type) {
+      return;
+    }
+    const next_prefix = next_pass_type === "non_returnable" ? "NRGP" : "RGP";
+    set_field_errors((prev) => {
+      const cleaned = { ...prev };
+      delete cleaned.expected_return_date;
+      Object.keys(cleaned).forEach((key_name) => {
+        if (key_name.endsWith(".returned_qty")) {
+          delete cleaned[key_name];
+        }
+      });
+      return cleaned;
+    });
+    set_form_data((prev) => ({
+      ...prev,
+      pass_type: next_pass_type,
+      status:
+        next_pass_type === "non_returnable" &&
+        ["partial", "returned", "overdue"].includes(prev.status)
+          ? "awaiting_approval"
+          : prev.status,
+    }));
+    set_is_generating_id(true);
+    const next_pass_no = await fetch_next_ref_safe(next_prefix);
+    set_form_data((prev) =>
+      prev.pass_type === next_pass_type ? { ...prev, pass_number: next_pass_no } : prev
+    );
+    set_is_generating_id(false);
+    show_toast(
+      next_pass_type === "non_returnable"
+        ? `Switched to Non-Returnable Gate Pass (${next_pass_no})`
+        : `Switched to Returnable Gate Pass (${next_pass_no})`,
+      "info"
+    );
+  };
+
+  const handle_generate_gate_entry_no = async () => {
+    set_is_generating_sge(true);
+    const next_sge = await fetch_next_ref_safe("SGE");
+    set_form_data((prev) => ({ ...prev, gate_entry_no: next_sge }));
+    set_is_generating_sge(false);
+    clear_field_error("gate_entry_no");
+    show_toast(`Auto-generated Gate Entry No. ${next_sge}`, "success");
+  };
+
   const handle_reset_form = async () => {
+    const needs_sge_auto =
+      active_tab !== "vehicle_entry" && active_tab !== "manual_entries";
     set_editing_doc(null);
     set_attached_pages([]);
     set_field_errors({});
     set_is_id_locked(true);
     set_is_generating_id(true);
-    set_form_data(get_default_form_state(active_tab, ""));
-    const generated_ref = await fetch_next_ref_safe(active_tab_meta.reference_prefix);
-    set_form_data((prev) => apply_ref_to_form(active_tab, prev, generated_ref));
+    if (needs_sge_auto) set_is_generating_sge(true);
+    const keep_pass_type =
+      active_tab === "returnable_gate_pass" ? form_data.pass_type || "returnable" : "";
+    const reset_prefix =
+      keep_pass_type === "non_returnable" ? "NRGP" : active_tab_meta.reference_prefix;
+    const default_state = get_default_form_state(active_tab, "");
+    set_form_data(keep_pass_type ? { ...default_state, pass_type: keep_pass_type } : default_state);
+    const [generated_ref, generated_sge] = await Promise.all([
+      fetch_next_ref_safe(reset_prefix),
+      needs_sge_auto ? fetch_next_ref_safe("SGE") : Promise.resolve(""),
+    ]);
+    set_form_data((prev) => {
+      const with_main = apply_ref_to_form(active_tab, prev, generated_ref);
+      if (needs_sge_auto && generated_sge) {
+        return { ...with_main, gate_entry_no: generated_sge };
+      }
+      return with_main;
+    });
     set_is_generating_id(false);
+    set_is_generating_sge(false);
   };
 
   /**
@@ -454,9 +577,11 @@ export default function ManualEntry() {
       };
     }
     if (active_tab === "returnable_gate_pass") {
+      const pass_label =
+        form_data.pass_type === "non_returnable" ? "Non-Returnable" : "Returnable";
       return {
         reference_number: fallback_id,
-        document_title: `${form_data.issued_to || "Party"} — ${form_data.purpose || "Returnable"}`.trim(),
+        document_title: `${form_data.issued_to || "Party"} — ${form_data.purpose || pass_label}`.trim(),
         department_name: form_data.department_name || "Stores / Dispatch",
         processing_status: form_data.status || "awaiting_approval",
       };
@@ -619,6 +744,15 @@ export default function ManualEntry() {
         set_form_data({
           ...get_default_form_state(active_tab, full_doc.reference_number),
           ...loaded_wf,
+          ...(active_tab === "returnable_gate_pass"
+            ? {
+                pass_type:
+                  loaded_wf.pass_type ||
+                  (full_doc.category_key === "material_outwards_non_returnable"
+                    ? "non_returnable"
+                    : "returnable"),
+              }
+            : {}),
           ...(hydrated_materials ? { materials: hydrated_materials } : {}),
           status: full_doc.processing_status || loaded_wf.status || "draft",
         });
@@ -727,11 +861,13 @@ export default function ManualEntry() {
   const active_step_index = get_workflow_active_step(active_tab, form_data.status);
   const overdue_count = return_alerts.filter((item) => item.return_alert === "overdue").length;
   const save_mode_label =
-    storage_info?.storage_mode === "sqlite"
-      ? "SQLite Only"
-      : storage_info?.storage_mode === "folder"
-        ? "D: Folder Only"
-        : "D: Folder + SQLite";
+    storage_info?.storage_mode === "mysql"
+      ? "MySQL (Docker)"
+      : storage_info?.storage_mode === "sqlite"
+        ? "SQLite Only"
+        : storage_info?.storage_mode === "folder"
+          ? "D: Folder Only"
+          : "D: Folder + SQLite";
 
   return (
     <div>
@@ -991,6 +1127,8 @@ export default function ManualEntry() {
                 on_clear_error={clear_field_error}
                 is_id_locked={is_id_locked || Boolean(editing_doc)}
                 is_generating_id={is_generating_id}
+                is_generating_sge={is_generating_sge}
+                on_generate_gate_entry_no={handle_generate_gate_entry_no}
                 vehicle_entries={vehicle_entries}
                 on_select_gate_entry={handle_select_gate_entry}
                 pages={attached_pages}
@@ -1006,6 +1144,10 @@ export default function ManualEntry() {
                 on_clear_error={clear_field_error}
                 is_id_locked={is_id_locked || Boolean(editing_doc)}
                 is_generating_id={is_generating_id}
+                is_generating_sge={is_generating_sge}
+                on_generate_gate_entry_no={handle_generate_gate_entry_no}
+                on_change_pass_type={handle_change_pass_type}
+                is_editing={Boolean(editing_doc)}
                 vehicle_entries={vehicle_entries}
                 on_select_gate_entry={handle_select_gate_entry}
                 pages={attached_pages}
@@ -1021,6 +1163,8 @@ export default function ManualEntry() {
                 on_clear_error={clear_field_error}
                 is_id_locked={is_id_locked || Boolean(editing_doc)}
                 is_generating_id={is_generating_id}
+                is_generating_sge={is_generating_sge}
+                on_generate_gate_entry_no={handle_generate_gate_entry_no}
                 vehicle_entries={vehicle_entries}
                 on_select_gate_entry={handle_select_gate_entry}
                 pages={attached_pages}
@@ -1310,6 +1454,21 @@ export default function ManualEntry() {
                           <p className="font-mono font-bold text-slate-900">
                             {record_item.reference_number}
                           </p>
+                          {active_tab === "returnable_gate_pass" ? (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${
+                                record_item.category_key === "material_outwards_non_returnable" ||
+                                record_item.workflow_data?.pass_type === "non_returnable"
+                                  ? "bg-rose-50 text-rose-700 ring-rose-200"
+                                  : "bg-orange-50 text-orange-700 ring-orange-200"
+                              }`}
+                            >
+                              {record_item.category_key === "material_outwards_non_returnable" ||
+                              record_item.workflow_data?.pass_type === "non_returnable"
+                                ? "Non-Returnable"
+                                : "Returnable"}
+                            </span>
+                          ) : null}
                           {record_item.recognition_version === "unlimited_ocr" ||
                           record_item.markdown_text ? (
                             <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
@@ -1467,7 +1626,9 @@ export default function ManualEntry() {
                               Outward
                             </Button>
                           ) : null}
-                          {["outward_recorded", "partial", "overdue"].includes(
+                          {record_item.category_key !== "material_outwards_non_returnable" &&
+                          record_item.workflow_data?.pass_type !== "non_returnable" &&
+                          ["outward_recorded", "partial", "overdue"].includes(
                             record_item.processing_status
                           ) ? (
                             <>
@@ -1541,9 +1702,12 @@ export default function ManualEntry() {
 
                       {active_tab !== "manual_entries" &&
                       record_item.processing_status !== "closed" &&
-                      ["registered", "verified", "returned"].includes(
+                      (["registered", "verified", "returned"].includes(
                         record_item.processing_status
-                      ) ? (
+                      ) ||
+                        ((record_item.category_key === "material_outwards_non_returnable" ||
+                          record_item.workflow_data?.pass_type === "non_returnable") &&
+                          record_item.processing_status === "outward_recorded")) ? (
                         <Button
                           size="sm"
                           variant="ghost"

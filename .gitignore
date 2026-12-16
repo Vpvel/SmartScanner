@@ -27,7 +27,11 @@ dist-ssr
 __pycache__/
 *.pyc
 
-# Local bridge secrets (never commit SMTP passwords)
+# Local bridge secrets (never commit SMTP or DB passwords)
 scanner-bridge/.env
 scanner-bridge/.env.*
 !scanner-bridge/.env.example
+
+# Local Docker secrets
+.env.docker
+docker/.env

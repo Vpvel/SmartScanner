@@ -17,7 +17,7 @@ export const SQLITE_DB_PATH = path.resolve(
   process.env.SQLITE_DB_PATH || path.join(DEFAULT_STORAGE_ROOT, "smartscanner.db")
 );
 
-export const VALID_STORAGE_MODES = ["both", "sqlite", "folder"];
+export const VALID_STORAGE_MODES = ["both", "sqlite", "folder", "mysql"];
 
 let db_instance = null;
 
