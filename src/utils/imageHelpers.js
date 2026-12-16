@@ -28,11 +28,19 @@ export const load_image_element = (image_url) =>
 export const downscale_image_url = async (
   image_url,
   max_width = 1400,
-  jpeg_quality = 0.72
+  jpeg_quality = 0.72,
+  options = {}
 ) => {
+  const { force_jpeg = false } = options;
   try {
-    // Skip non-raster or already-small SVG placeholders
-    if (!image_url || image_url.startsWith("data:image/svg+xml")) {
+    if (!image_url) {
+      return image_url;
+    }
+    const is_jpeg = /^data:image\/jpe?g;/i.test(image_url);
+    const is_svg = image_url.startsWith("data:image/svg+xml");
+
+    // Skip non-raster SVGs unless JPEG conversion is explicitly requested
+    if (is_svg && !force_jpeg) {
       return image_url;
     }
 
@@ -40,8 +48,8 @@ export const downscale_image_url = async (
     const source_width = image_element.naturalWidth || image_element.width;
     const source_height = image_element.naturalHeight || image_element.height;
 
-    // Already small enough — keep original
-    if (source_width <= max_width && image_url.length < 1_500_000) {
+    // Already small enough AND already JPEG (when forced) — keep original
+    if (source_width <= max_width && image_url.length < 1_500_000 && (!force_jpeg || is_jpeg)) {
       return image_url;
     }
 
@@ -53,16 +61,20 @@ export const downscale_image_url = async (
     canvas_element.width = target_width;
     canvas_element.height = target_height;
     const canvas_context = canvas_element.getContext("2d");
+    // Fill white background so transparent PNG/SVG inputs render cleanly in JPG
+    canvas_context.fillStyle = "#ffffff";
+    canvas_context.fillRect(0, 0, target_width, target_height);
     canvas_context.drawImage(image_element, 0, 0, target_width, target_height);
 
     const compressed_url = canvas_element.toDataURL("image/jpeg", jpeg_quality);
-    logInfo("Scan image downscaled for save/OCR", {
+    logInfo("Scan image converted to JPEG for save/OCR", {
       source_width,
       source_height,
       target_width,
       target_height,
       original_length: image_url.length,
       compressed_length: compressed_url.length,
+      converted_to_jpeg: !is_jpeg,
     });
     return compressed_url;
   } catch (error_data) {
@@ -75,13 +87,15 @@ export const downscale_image_url = async (
 
 /**
  * Prepare all scanned pages for persistence and OCR.
- * Keep enough resolution/quality so later OCR stays accurate.
+ * Always encode as JPG (image/jpeg) so local storage saves page_N.jpg files.
  */
 export const prepare_pages_for_storage = async (page_list = []) => {
   const prepared_pages = [];
   for (const page_item of page_list) {
-    // Prefer higher quality for OCR (was 1400/0.72 — that hurt detection badly)
-    const compressed_url = await downscale_image_url(page_item.image_url, 2400, 0.92);
+    // Keep high quality (2400px / 0.92 JPEG) so OCR stays accurate while saving .jpg
+    const compressed_url = await downscale_image_url(page_item.image_url, 2400, 0.92, {
+      force_jpeg: true,
+    });
     prepared_pages.push({
       ...page_item,
       image_url: compressed_url,

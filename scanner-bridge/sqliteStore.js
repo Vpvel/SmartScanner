@@ -180,14 +180,30 @@ export const init_sqlite_store = () => {
 };
 
 /**
- * Get the persisted storage mode ("both" | "sqlite" | "folder").
+ * Generic persistent key/value getters & setters in app_settings.
  */
-export const get_storage_mode = () => {
+export const get_app_setting = (setting_key, default_value = "") => {
   const db = get_db();
   const row = db
     .prepare("SELECT setting_value FROM app_settings WHERE setting_key = ?")
-    .get("storage_mode");
-  const mode = String(row?.setting_value || "both").toLowerCase();
+    .get(String(setting_key));
+  return row?.setting_value ?? default_value;
+};
+
+export const set_app_setting = (setting_key, setting_value) => {
+  const db = get_db();
+  db.prepare(
+    `INSERT INTO app_settings (setting_key, setting_value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at`
+  ).run(String(setting_key), String(setting_value ?? ""), new Date().toISOString());
+};
+
+/**
+ * Get the persisted storage mode ("both" | "sqlite" | "folder").
+ */
+export const get_storage_mode = () => {
+  const mode = String(get_app_setting("storage_mode", "both")).toLowerCase();
   return VALID_STORAGE_MODES.includes(mode) ? mode : "both";
 };
 
@@ -199,12 +215,7 @@ export const set_storage_mode = (next_mode) => {
   if (!VALID_STORAGE_MODES.includes(normalized)) {
     throw new Error(`Invalid storage_mode. Expected one of: ${VALID_STORAGE_MODES.join(", ")}`);
   }
-  const db = get_db();
-  db.prepare(
-    `INSERT INTO app_settings (setting_key, setting_value, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at`
-  ).run("storage_mode", normalized, new Date().toISOString());
+  set_app_setting("storage_mode", normalized);
   return normalized;
 };
 

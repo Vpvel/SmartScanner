@@ -26,9 +26,14 @@ export default function ReturnableGatePassForm({
   on_change,
   errors = {},
   on_clear_error,
+  is_id_locked = true,
+  is_generating_id = false,
+  vehicle_entries = [],
+  on_select_gate_entry,
   pages,
   on_pages_change,
   on_attachment_error,
+  scan_context = null,
 }) {
   const items = Array.isArray(form_data.materials) && form_data.materials.length > 0
     ? form_data.materials
@@ -75,27 +80,49 @@ export default function ReturnableGatePassForm({
           </label>
           <input
             id="rgp-pass-no"
+            readOnly={is_id_locked}
+            placeholder={is_generating_id ? "Generating..." : "RGP-0001"}
             className={get_input_class(
               false,
-              "border-orange-300 bg-orange-50/60 font-mono font-semibold text-orange-900"
+              `border-orange-300 bg-orange-50/60 font-mono font-semibold text-orange-900 uppercase ${
+                is_id_locked ? "cursor-not-allowed" : ""
+              }`
             )}
             value={form_data.pass_number || ""}
-            onChange={(event) => set_field("pass_number", event.target.value)}
+            onChange={(event) => set_field("pass_number", event.target.value.toUpperCase())}
           />
         </div>
 
         <div>
           <label htmlFor="rgp-gate-entry" className="mb-1 block text-xs font-medium text-slate-600">
-            Gate Entry No. <span className="font-normal text-slate-400">(optional SGE-xxxx)</span>
+            Gate Entry No.{" "}
+            <span className="font-normal text-slate-400">
+              {vehicle_entries.length > 0 ? "(pick SGE to auto-fill)" : "(optional SGE-xxxx)"}
+            </span>
           </label>
           <input
             id="rgp-gate-entry"
+            list="rgp-sge-list"
             data-field-key="gate_entry_no"
             className={get_input_class(Boolean(errors.gate_entry_no), "font-mono uppercase")}
             placeholder="e.g. SGE-0001"
             value={form_data.gate_entry_no || ""}
-            onChange={(event) => set_field("gate_entry_no", event.target.value.toUpperCase())}
+            onChange={(event) => {
+              const next_val = event.target.value.toUpperCase();
+              set_field("gate_entry_no", next_val);
+              if (typeof on_select_gate_entry === "function") {
+                on_select_gate_entry(next_val);
+              }
+            }}
           />
+          <datalist id="rgp-sge-list">
+            {vehicle_entries.map((entry_item) => (
+              <option key={entry_item.document_id} value={entry_item.reference_number}>
+                {entry_item.workflow_data?.vehicle_number || ""} ·{" "}
+                {entry_item.workflow_data?.driver_name || ""}
+              </option>
+            ))}
+          </datalist>
           <FieldError message={errors.gate_entry_no} />
         </div>
 
@@ -411,6 +438,7 @@ export default function ReturnableGatePassForm({
         pages={pages}
         on_change={on_pages_change}
         on_error={on_attachment_error}
+        scan_context={scan_context}
       />
     </div>
   );

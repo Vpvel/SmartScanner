@@ -4,8 +4,8 @@
  * Description/Details table or key1/key2/key3 JSON, then open OCR review.
  */
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { CheckCircle2, Circle, Copy, FileSearch, Sparkles, Table2 } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { CheckCircle2, Circle, Copy, FileSearch, Server, Sparkles, Table2 } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
 import ConfidenceBar from "../components/common/ConfidenceBar";
@@ -16,6 +16,7 @@ import {
   prewarm_tesseract_worker,
   process_document_ocr,
 } from "../services/ocrService";
+import { get_unlimited_ocr_status } from "../services/ocrEngines/unlimitedOcr";
 import { useAppContext } from "../context/AppContext";
 import {
   copy_text_to_clipboard,
@@ -46,9 +47,26 @@ const smol_docling_stages = [
   "Text Recognition complete",
 ];
 
+const unlimited_ocr_stages = [
+  "Receive image",
+  "Check Unlimited-OCR server",
+  "Prepare pages for Unlimited-OCR",
+  "Unlimited-OCR multi-page pass",
+  "Build JSON key1 key2 key3",
+  "Text Recognition complete",
+];
+
+const ALLOWED_ENGINES = new Set(["tesseract", "smoldocling", "unlimited_ocr"]);
+
 export default function OcrProcessing() {
   const navigate_to = useNavigate();
+  const [search_params] = useSearchParams();
   const { show_toast } = useAppContext();
+  const requested_doc_id = search_params.get("doc_id") || "";
+  const requested_engine_raw = String(search_params.get("engine") || "").toLowerCase();
+  const requested_engine = ALLOWED_ENGINES.has(requested_engine_raw)
+    ? requested_engine_raw
+    : "tesseract";
   const [is_loading, set_is_loading] = useState(true);
   const [document_list, set_document_list] = useState([]);
   const [selected_document_id, set_selected_document_id] = useState("");
@@ -56,15 +74,24 @@ export default function OcrProcessing() {
   const [progress_percent, set_progress_percent] = useState(0);
   const [completed_stages, set_completed_stages] = useState([]);
   const [is_processing, set_is_processing] = useState(false);
-  const [active_engine_name, set_active_engine_name] = useState("tesseract");
+  const [active_engine_name, set_active_engine_name] = useState(requested_engine);
   const [result_document, set_result_document] = useState(null);
   const [error_message, set_error_message] = useState("");
   const [history_list, set_history_list] = useState([]);
+  const [unlimited_status, set_unlimited_status] = useState(null);
   // Optional result view: json (default) or Description/Details table
   const [view_format, set_view_format] = useState(get_ocr_view_format);
 
+  const selected_doc_meta =
+    document_list.find((document_item) => document_item.document_id === selected_document_id) ||
+    null;
+
   const stage_list =
-    active_engine_name === "smoldocling" ? smol_docling_stages : tesseract_stages;
+    active_engine_name === "unlimited_ocr"
+      ? unlimited_ocr_stages
+      : active_engine_name === "smoldocling"
+        ? smol_docling_stages
+        : tesseract_stages;
 
   /**
    * Resolve table rows from result document (saved or rebuilt).
@@ -88,13 +115,24 @@ export default function OcrProcessing() {
   useEffect(() => {
     const load_page = async () => {
       try {
-        const [documents_response, history_response] = await Promise.all([
+        const [documents_response, history_response, uocr_status] = await Promise.all([
           search_documents({}),
           get_ocr_history(),
+          get_unlimited_ocr_status().catch(() => null),
         ]);
-        set_document_list(documents_response.documents);
-        set_selected_document_id(documents_response.documents[0]?.document_id || "");
+        const loaded_docs = documents_response.documents || [];
+        set_document_list(loaded_docs);
+        const matched_requested = requested_doc_id
+          ? loaded_docs.find((item) => item.document_id === requested_doc_id)
+          : null;
+        set_selected_document_id(
+          matched_requested?.document_id || loaded_docs[0]?.document_id || ""
+        );
+        if (ALLOWED_ENGINES.has(requested_engine_raw)) {
+          set_active_engine_name(requested_engine_raw);
+        }
         set_history_list(history_response);
+        set_unlimited_status(uocr_status);
         prewarm_tesseract_worker();
       } catch (error_data) {
         logError("Failed to load OCR processing page", { error_message: error_data.message });
@@ -103,7 +141,7 @@ export default function OcrProcessing() {
       }
     };
     load_page();
-  }, []);
+  }, [requested_doc_id, requested_engine_raw]);
 
   /**
    * Build pretty JSON string for preview / copy actions.
@@ -182,12 +220,19 @@ export default function OcrProcessing() {
         { engine_name }
       );
       set_result_document(processed_document);
+      set_document_list((previous_list) =>
+        previous_list.map((item) =>
+          item.document_id === processed_document.document_id ? processed_document : item
+        )
+      );
       const history_response = await get_ocr_history();
       set_history_list(history_response);
       show_toast(
-        engine_name === "smoldocling"
-          ? "SmolDocling OCR completed"
-          : "OCR processing completed",
+        engine_name === "unlimited_ocr"
+          ? "Unlimited-OCR completed"
+          : engine_name === "smoldocling"
+            ? "SmolDocling OCR completed"
+            : "OCR processing completed",
         "success"
       );
     } catch (error_data) {
@@ -206,7 +251,7 @@ export default function OcrProcessing() {
     <div>
       <PageHeader
         title_text="OCR Processing"
-        subtitle_text="Fast Tesseract or SmolDocling → JSON or Description/Details table"
+        subtitle_text="Tesseract (fast), SmolDocling (browser), or baidu/Unlimited-OCR (multi-page server)"
         actions_slot={
           <>
             <Button
@@ -219,12 +264,21 @@ export default function OcrProcessing() {
               Start OCR
             </Button>
             <Button
+              variant="secondary"
               icon={Sparkles}
               is_loading={is_processing && active_engine_name === "smoldocling"}
               is_disabled={is_processing}
               onClick={() => handle_start_ocr("smoldocling")}
             >
-              Start SmolDocling OCR
+              SmolDocling OCR
+            </Button>
+            <Button
+              icon={Server}
+              is_loading={is_processing && active_engine_name === "unlimited_ocr"}
+              is_disabled={is_processing}
+              onClick={() => handle_start_ocr("unlimited_ocr")}
+            >
+              Unlimited-OCR
             </Button>
           </>
         }
@@ -245,11 +299,53 @@ export default function OcrProcessing() {
             ))}
           </select>
 
-          <p className="mb-4 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
-            <strong>Start OCR</strong> = fast Tesseract.{" "}
-            <strong>Start SmolDocling OCR</strong> = docling-project/SmolDocling-256M-preview
-            (first run downloads ~265MB; WebGPU recommended).
-          </p>
+          <div className="mb-4 space-y-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <p>
+              <strong>Start OCR</strong> = fast Tesseract.{" "}
+              <strong>SmolDocling OCR</strong> = browser VLM (~265MB).{" "}
+              <strong>Unlimited-OCR</strong> = multi-page <code>baidu/Unlimited-OCR</code> GPU server.
+            </p>
+            <p className="flex flex-wrap items-center gap-1.5 font-medium">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  unlimited_status?.online ? "bg-emerald-500" : "bg-amber-500"
+                }`}
+              />
+              {unlimited_status?.online ? (
+                <span>Unlimited-OCR online ({unlimited_status.endpoint_url})</span>
+              ) : (
+                <span>
+                  Unlimited-OCR server offline —{" "}
+                  <Link to="/settings" className="underline hover:text-slate-900">
+                    configure URL in Settings
+                  </Link>
+                </span>
+              )}
+            </p>
+            {selected_doc_meta && (selected_doc_meta.page_count || 0) === 0 ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-amber-800">
+                No page image attached to <strong>{selected_doc_meta.reference_number}</strong>.{" "}
+                <Link
+                  to={
+                    selected_doc_meta.entry_source === "manual" &&
+                    selected_doc_meta.workflow_type &&
+                    selected_doc_meta.workflow_type !== "manual_entries"
+                      ? `/manual-entry?tab=${selected_doc_meta.workflow_type}`
+                      : `/new-scan?doc_id=${selected_doc_meta.document_id}&category=${selected_doc_meta.category_key || ""}&ref=${encodeURIComponent(selected_doc_meta.reference_number || "")}`
+                  }
+                  className="font-semibold underline"
+                >
+                  Attach / scan image
+                </Link>
+              </p>
+            ) : selected_doc_meta ? (
+              <p className="text-[11px] text-slate-500">
+                Selected: <strong>{selected_doc_meta.reference_number}</strong> ·{" "}
+                {selected_doc_meta.page_count || 0} page(s)
+                {selected_doc_meta.entry_source === "manual" ? " · Manual Entry" : ""}
+              </p>
+            ) : null}
+          </div>
 
           <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3">
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -414,6 +510,16 @@ export default function OcrProcessing() {
                   </pre>
                 </div>
               )}
+              {result_document.markdown_text ? (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-indigo-700">
+                    Unlimited-OCR Markdown Output
+                  </p>
+                  <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap font-mono text-xs leading-5 text-slate-800">
+                    {result_document.markdown_text}
+                  </pre>
+                </div>
+              ) : null}
               <div className="flex flex-wrap gap-2">
                 {view_format === "table" ? (
                   <Button variant="secondary" icon={Copy} onClick={handle_copy_table}>
@@ -431,8 +537,9 @@ export default function OcrProcessing() {
             </div>
           ) : (
             <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-16 text-center text-sm text-slate-500">
-              Choose <strong>Start OCR</strong> (fast) or <strong>Start SmolDocling OCR</strong>{" "}
-              (structured DocTags → key1/key2/key3).
+              Choose <strong>Start OCR</strong> (fast), <strong>SmolDocling OCR</strong> (browser
+              DocTags → key1/key2/key3), or <strong>Unlimited-OCR</strong> (multi-page{" "}
+              <code>baidu/Unlimited-OCR</code> Markdown → JSON/table).
             </p>
           )}
         </section>

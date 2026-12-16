@@ -4,7 +4,7 @@
  * defaults; persist non-sensitive UI preferences in session memory only.
  */
 import { useEffect, useState } from "react";
-import { Database, Download, FolderOpen, HardDrive, RefreshCw, Save } from "lucide-react";
+import { Database, Download, FolderOpen, HardDrive, RefreshCw, Save, Server } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
 import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
@@ -16,6 +16,10 @@ import {
   sync_folders_to_sqlite,
   update_storage_mode,
 } from "../services/localStorageService";
+import {
+  get_unlimited_ocr_status,
+  update_unlimited_ocr_config,
+} from "../services/ocrEngines/unlimitedOcr";
 import { useAppContext } from "../context/AppContext";
 
 const STORAGE_MODE_OPTIONS = [
@@ -46,17 +50,33 @@ export default function Settings() {
   const { show_toast, user_role } = useAppContext();
   const [storage_info, set_storage_info] = useState(null);
   const [sqlite_status, set_sqlite_status] = useState(null);
+  const [unlimited_status, set_unlimited_status] = useState(null);
+  const [unlimited_form, set_unlimited_form] = useState({
+    endpoint_url: "http://127.0.0.1:8000",
+    model_id: "baidu/Unlimited-OCR",
+    api_mode: "auto",
+  });
+  const [is_unlimited_busy, set_is_unlimited_busy] = useState(false);
   const [storage_error, set_storage_error] = useState("");
   const [is_sqlite_busy, set_is_sqlite_busy] = useState(false);
 
   const load_storage_info = async () => {
     try {
-      const [info, sqlite_meta] = await Promise.all([
+      const [info, sqlite_meta, uocr_meta] = await Promise.all([
         get_local_storage_info(),
         get_sqlite_status().catch(() => null),
+        get_unlimited_ocr_status().catch(() => null),
       ]);
       set_storage_info(info);
       set_sqlite_status(sqlite_meta);
+      if (uocr_meta) {
+        set_unlimited_status(uocr_meta);
+        set_unlimited_form({
+          endpoint_url: uocr_meta.endpoint_url || "http://127.0.0.1:8000",
+          model_id: uocr_meta.model_id || "baidu/Unlimited-OCR",
+          api_mode: uocr_meta.api_mode || "auto",
+        });
+      }
       set_storage_error("");
     } catch {
       set_storage_info(null);
@@ -69,13 +89,22 @@ export default function Settings() {
     let is_cancelled = false;
     const fetch_info = async () => {
       try {
-        const [info, sqlite_meta] = await Promise.all([
+        const [info, sqlite_meta, uocr_meta] = await Promise.all([
           get_local_storage_info(),
           get_sqlite_status().catch(() => null),
+          get_unlimited_ocr_status().catch(() => null),
         ]);
         if (!is_cancelled) {
           set_storage_info(info);
           set_sqlite_status(sqlite_meta);
+          if (uocr_meta) {
+            set_unlimited_status(uocr_meta);
+            set_unlimited_form({
+              endpoint_url: uocr_meta.endpoint_url || "http://127.0.0.1:8000",
+              model_id: uocr_meta.model_id || "baidu/Unlimited-OCR",
+              api_mode: uocr_meta.api_mode || "auto",
+            });
+          }
           set_storage_error("");
         }
       } catch {
@@ -93,6 +122,48 @@ export default function Settings() {
       is_cancelled = true;
     };
   }, []);
+
+  const handle_save_unlimited_config = async () => {
+    set_is_unlimited_busy(true);
+    try {
+      await update_unlimited_ocr_config(unlimited_form);
+      const checked = await get_unlimited_ocr_status();
+      set_unlimited_status(checked);
+      show_toast(
+        checked.online
+          ? "Unlimited-OCR saved & connected"
+          : "Config saved (server currently offline)",
+        checked.online ? "success" : "info"
+      );
+    } catch (error_data) {
+      show_toast(
+        error_data.response?.data?.error_message ||
+          error_data.message ||
+          "Failed to save Unlimited-OCR config",
+        "error"
+      );
+    } finally {
+      set_is_unlimited_busy(false);
+    }
+  };
+
+  const handle_test_unlimited = async () => {
+    set_is_unlimited_busy(true);
+    try {
+      const checked = await get_unlimited_ocr_status();
+      set_unlimited_status(checked);
+      show_toast(
+        checked.online
+          ? `Connected to ${checked.endpoint_url}`
+          : `Offline: ${checked.error_message || "unreachable"}`,
+        checked.online ? "success" : "error"
+      );
+    } catch {
+      show_toast("Scanner bridge offline", "error");
+    } finally {
+      set_is_unlimited_busy(false);
+    }
+  };
 
   const handle_mode_change = async (next_mode) => {
     set_is_sqlite_busy(true);
@@ -325,6 +396,102 @@ export default function Settings() {
               );
             })}
           </div>
+        </section>
+
+        {/* Unlimited-OCR (baidu/Unlimited-OCR) server configuration */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-2">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                <Server size={20} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-800">
+                  Unlimited-OCR Server (baidu/Unlimited-OCR)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Connect to a vLLM, SGLang, or unlimited-ocr-server/server.py GPU endpoint for one-shot multi-page parsing.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
+                  unlimited_status?.online
+                    ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
+                    : "bg-amber-50 text-amber-700 ring-amber-200"
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    unlimited_status?.online ? "bg-emerald-500" : "bg-amber-500"
+                  }`}
+                />
+                {unlimited_status?.online ? "Online" : "Offline"}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                is_loading={is_unlimited_busy}
+                onClick={handle_test_unlimited}
+              >
+                Test Connection
+              </Button>
+              <Button
+                size="sm"
+                icon={Save}
+                is_loading={is_unlimited_busy}
+                onClick={handle_save_unlimited_config}
+              >
+                Save Config
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">Server URL</label>
+              <input
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm"
+                placeholder="http://127.0.0.1:8000"
+                value={unlimited_form.endpoint_url}
+                onChange={(event) =>
+                  set_unlimited_form((prev) => ({ ...prev, endpoint_url: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">Model ID</label>
+              <input
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm"
+                placeholder="baidu/Unlimited-OCR"
+                value={unlimited_form.model_id}
+                onChange={(event) =>
+                  set_unlimited_form((prev) => ({ ...prev, model_id: event.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-500">API Mode</label>
+              <select
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                value={unlimited_form.api_mode}
+                onChange={(event) =>
+                  set_unlimited_form((prev) => ({ ...prev, api_mode: event.target.value }))
+                }
+              >
+                <option value="auto">Auto (OpenAI /v1 then /ocr)</option>
+                <option value="openai">OpenAI / vLLM (/v1/chat/completions)</option>
+                <option value="native">Native FastAPI (/ocr)</option>
+              </select>
+            </div>
+          </div>
+
+          {unlimited_status?.error_message && !unlimited_status.online ? (
+            <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              {unlimited_status.error_message}. See <code>unlimited-ocr-server/README.md</code> for setup on a 12 GB+ CUDA GPU.
+            </p>
+          ) : null}
         </section>
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

@@ -23,13 +23,16 @@ import {
   open_storage_folder,
   resolve_page_file_path,
   save_document,
+  save_standalone_scan_image,
   sync_folders_to_sqlite,
   update_document,
 } from "./localStorage.js";
 import {
+  get_app_setting,
   get_sqlite_status,
   init_sqlite_store,
   prepare_sqlite_backup,
+  set_app_setting,
   set_storage_mode,
 } from "./sqliteStore.js";
 
@@ -196,6 +199,17 @@ app.post("/storage/documents", async (request, response) => {
   }
 });
 
+app.post("/storage/save-image", async (request, response) => {
+  try {
+    const saved_image = await save_standalone_scan_image(request.body || {});
+    console.log("[storage] auto-saved image", saved_image.file_path);
+    response.status(201).json(saved_image);
+  } catch (error_data) {
+    console.error("[storage] save-image failed", error_data.message);
+    response.status(400).json({ error_message: error_data.message });
+  }
+});
+
 app.put("/storage/documents/:document_id", async (request, response) => {
   try {
     const updated = await update_document(request.params.document_id, request.body || {});
@@ -292,6 +306,223 @@ app.get("/storage/sqlite/export", (_request, response) => {
   } catch (error_data) {
     console.error("[sqlite] export failed", error_data.message);
     response.status(500).json({ error_message: error_data.message });
+  }
+});
+
+// ---- Unlimited-OCR (baidu/Unlimited-OCR) proxy & config routes ----
+
+const VALID_UNLIMITED_MODES = ["auto", "openai", "native"];
+
+const validate_http_url = (raw_url) => {
+  const trimmed = String(raw_url || "").trim().replace(/\/+$/, "");
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid Unlimited-OCR URL. Use http:// or https://");
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error("Only http:// or https:// URLs are allowed");
+  }
+  return trimmed;
+};
+
+const get_unlimited_ocr_config = () => {
+  const default_url = process.env.UNLIMITED_OCR_URL || "http://127.0.0.1:8000";
+  const default_model = process.env.UNLIMITED_OCR_MODEL || "baidu/Unlimited-OCR";
+  const endpoint_url = get_app_setting("unlimited_ocr_url", default_url);
+  const model_id = get_app_setting("unlimited_ocr_model", default_model);
+  const api_mode = get_app_setting("unlimited_ocr_mode", "auto");
+  return {
+    endpoint_url: String(endpoint_url || default_url).replace(/\/+$/, ""),
+    model_id: String(model_id || default_model),
+    api_mode: VALID_UNLIMITED_MODES.includes(api_mode) ? api_mode : "auto",
+    has_api_key: Boolean(process.env.UNLIMITED_OCR_API_KEY),
+  };
+};
+
+const build_unlimited_headers = () => {
+  const headers = { "Content-Type": "application/json" };
+  if (process.env.UNLIMITED_OCR_API_KEY) {
+    headers.Authorization = `Bearer ${process.env.UNLIMITED_OCR_API_KEY}`;
+  }
+  return headers;
+};
+
+const fetch_with_timeout = async (url, options = {}, timeout_ms = 5000) => {
+  const controller = new AbortController();
+  const timer_id = setTimeout(() => controller.abort(), timeout_ms);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer_id);
+  }
+};
+
+app.get("/ocr/unlimited/health", async (_request, response) => {
+  const config = get_unlimited_ocr_config();
+  try {
+    let probe_res = await fetch_with_timeout(
+      `${config.endpoint_url}/health`,
+      { headers: build_unlimited_headers() },
+      3500
+    );
+    if (!probe_res.ok && probe_res.status === 404) {
+      probe_res = await fetch_with_timeout(
+        `${config.endpoint_url}/v1/models`,
+        { headers: build_unlimited_headers() },
+        3500
+      );
+    }
+    let remote_info = null;
+    try {
+      remote_info = await probe_res.json();
+    } catch {
+      remote_info = null;
+    }
+    response.json({
+      online: probe_res.ok,
+      ...config,
+      probe_status: probe_res.status,
+      remote_info,
+    });
+  } catch (error_data) {
+    response.json({
+      online: false,
+      ...config,
+      error_message:
+        error_data.name === "AbortError"
+          ? "Connection timed out"
+          : error_data.message || "Unlimited-OCR server unreachable",
+    });
+  }
+});
+
+app.put("/ocr/unlimited/config", (request, response) => {
+  try {
+    const endpoint_url = validate_http_url(request.body?.endpoint_url);
+    const model_id = String(request.body?.model_id || "baidu/Unlimited-OCR").trim().slice(0, 120);
+    const raw_mode = String(request.body?.api_mode || "auto").toLowerCase().trim();
+    if (!VALID_UNLIMITED_MODES.includes(raw_mode)) {
+      throw new Error(`Invalid api_mode. Expected one of: ${VALID_UNLIMITED_MODES.join(", ")}`);
+    }
+    set_app_setting("unlimited_ocr_url", endpoint_url);
+    set_app_setting("unlimited_ocr_model", model_id || "baidu/Unlimited-OCR");
+    set_app_setting("unlimited_ocr_mode", raw_mode);
+    response.json(get_unlimited_ocr_config());
+  } catch (error_data) {
+    response.status(400).json({ error_message: error_data.message });
+  }
+});
+
+const call_unlimited_openai = async (config, image_list, prompt_text) => {
+  const user_content = [
+    { type: "text", text: prompt_text },
+    ...image_list.map((url) => ({ type: "image_url", image_url: { url } })),
+  ];
+  const res = await fetch_with_timeout(
+    `${config.endpoint_url}/v1/chat/completions`,
+    {
+      method: "POST",
+      headers: build_unlimited_headers(),
+      body: JSON.stringify({
+        model: config.model_id,
+        messages: [{ role: "user", content: user_content }],
+        max_tokens: 4096,
+        temperature: 0,
+      }),
+    },
+    180000
+  );
+  if (!res.ok) {
+    const err_text = await res.text().catch(() => "");
+    const err = new Error(`Unlimited-OCR OpenAI endpoint returned ${res.status}: ${err_text.slice(0, 300)}`);
+    err.http_status = res.status;
+    throw err;
+  }
+  const data = await res.json();
+  const content = data?.choices?.[0]?.message?.content;
+  const markdown_text = Array.isArray(content)
+    ? content.map((part) => part?.text || "").join("\n").trim()
+    : String(content || "").trim();
+  return { markdown_text, api_mode_used: "openai", raw_model: data?.model || config.model_id };
+};
+
+const call_unlimited_native = async (config, image_list, prompt_text) => {
+  const res = await fetch_with_timeout(
+    `${config.endpoint_url}/ocr`,
+    {
+      method: "POST",
+      headers: build_unlimited_headers(),
+      body: JSON.stringify({
+        images: image_list,
+        prompt: prompt_text,
+      }),
+    },
+    180000
+  );
+  if (!res.ok) {
+    const err_text = await res.text().catch(() => "");
+    const err = new Error(`Unlimited-OCR /ocr endpoint returned ${res.status}: ${err_text.slice(0, 300)}`);
+    err.http_status = res.status;
+    throw err;
+  }
+  const data = await res.json();
+  const markdown_text = String(data?.markdown || data?.text || "").trim();
+  return { markdown_text, api_mode_used: "native", raw_model: data?.model || config.model_id };
+};
+
+app.post("/ocr/unlimited", async (request, response) => {
+  const started_at = Date.now();
+  const config = get_unlimited_ocr_config();
+  const incoming_images = Array.isArray(request.body?.images)
+    ? request.body.images.filter(Boolean)
+    : request.body?.image_url
+      ? [request.body.image_url]
+      : [];
+
+  if (incoming_images.length === 0) {
+    response.status(400).json({ error_message: "Provide at least one page image in images[]" });
+    return;
+  }
+
+  const prompt_text = String(
+    request.body?.prompt || "Convert the document to clean markdown preserving tables and key-value pairs."
+  ).trim();
+
+  try {
+    let result;
+    if (config.api_mode === "openai") {
+      result = await call_unlimited_openai(config, incoming_images, prompt_text);
+    } else if (config.api_mode === "native") {
+      result = await call_unlimited_native(config, incoming_images, prompt_text);
+    } else {
+      try {
+        result = await call_unlimited_openai(config, incoming_images, prompt_text);
+      } catch (openai_err) {
+        if (openai_err.http_status === 404 || openai_err.http_status === 405) {
+          result = await call_unlimited_native(config, incoming_images, prompt_text);
+        } else {
+          throw openai_err;
+        }
+      }
+    }
+
+    response.json({
+      markdown_text: result.markdown_text,
+      ocr_text: result.markdown_text,
+      model_id: result.raw_model,
+      api_mode_used: result.api_mode_used,
+      page_count: incoming_images.length,
+      elapsed_ms: Date.now() - started_at,
+    });
+  } catch (error_data) {
+    console.error("[unlimited-ocr] inference failed", error_data.message);
+    response.status(502).json({
+      error_message: error_data.message || "Failed to reach Unlimited-OCR server",
+      endpoint_url: config.endpoint_url,
+      hint: "Start unlimited-ocr-server/server.py or vLLM serving baidu/Unlimited-OCR, then verify the URL in Settings.",
+    });
   }
 });
 

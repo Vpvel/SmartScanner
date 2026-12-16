@@ -72,7 +72,7 @@ export default function BatchScanning() {
             resolution_dpi: 300,
             color_mode: "Color",
             paper_size: "A4",
-            image_format: "PNG",
+            image_format: "JPEG",
           });
           working_item = {
             ...working_item,

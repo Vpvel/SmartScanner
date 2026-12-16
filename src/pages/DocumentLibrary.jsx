@@ -16,6 +16,7 @@ import {
   HardDrive,
   RefreshCw,
   Search,
+  Server,
   Trash2,
 } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
@@ -444,6 +445,15 @@ export default function DocumentLibrary() {
                             {document_item.entry_source === "manual" ? "Open" : "OCR"}
                           </Button>
                         </Link>
+                        {(document_item.page_count || 0) > 0 ? (
+                          <Link
+                            to={`/ocr-processing?doc_id=${document_item.document_id}&engine=unlimited_ocr`}
+                          >
+                            <Button size="sm" variant="ghost" icon={Server}>
+                              Unlimited-OCR
+                            </Button>
+                          </Link>
+                        ) : null}
                         {document_item.storage_path ? (
                           <Button
                             size="sm"
@@ -503,6 +513,13 @@ export default function DocumentLibrary() {
         width_class="max-w-2xl"
         footer_slot={
           <div className="flex flex-wrap gap-2">
+            {selected_document && (selected_document.page_count || 0) > 0 ? (
+              <Link
+                to={`/ocr-processing?doc_id=${selected_document.document_id}&engine=unlimited_ocr`}
+              >
+                <Button icon={Server}>Run Unlimited-OCR</Button>
+              </Link>
+            ) : null}
             {selected_document?.storage_path ? (
               <Button
                 variant="secondary"
@@ -540,6 +557,11 @@ export default function DocumentLibrary() {
               <p>
                 <span className="font-medium">Pages:</span> {selected_document.page_count}
               </p>
+              {selected_document.ocr_engine ? (
+                <p>
+                  <span className="font-medium">OCR Engine:</span> {selected_document.ocr_engine}
+                </p>
+              ) : null}
             </div>
 
             {selected_document.storage_path ? (
@@ -556,6 +578,15 @@ export default function DocumentLibrary() {
                 <p className="mb-2 font-medium">Extracted Fields / JSON</p>
                 <pre className="max-h-56 overflow-auto rounded-xl bg-slate-900 p-3 font-mono text-xs text-emerald-300">
                   {JSON.stringify(selected_document.ocr_json, null, 2)}
+                </pre>
+              </div>
+            ) : null}
+
+            {selected_document.markdown_text ? (
+              <div>
+                <p className="mb-2 font-medium text-indigo-700">Unlimited-OCR Markdown</p>
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 font-mono text-xs text-slate-800">
+                  {selected_document.markdown_text}
                 </pre>
               </div>
             ) : null}

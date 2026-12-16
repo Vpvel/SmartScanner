@@ -91,8 +91,10 @@ export default function NewScan() {
   const [reference_number, set_reference_number] = useState(prefill_ref);
   const [document_title, set_document_title] = useState(prefill_title);
   const [processing_status, set_processing_status] = useState("draft");
+  const [active_document_id, set_active_document_id] = useState(linked_document_id);
   const [is_saving, set_is_saving] = useState(false);
   const [is_ocr_running, set_is_ocr_running] = useState(false);
+  const [ocr_engine, set_ocr_engine] = useState("tesseract");
   // Optional: after OCR open review in Description/Details table view
   const [prefer_table_format, set_prefer_table_format] = useState(
     () => get_ocr_view_format() === "table"
@@ -306,12 +308,27 @@ export default function NewScan() {
       const prepared_pages = await prepare_pages_for_storage(page_list);
       set_page_list(prepared_pages);
 
-      // Attach scan directly to the existing entry when launched from Dashboard "Scan Now"
-      const saved_document = linked_document_id
-        ? await update_extracted_fields(linked_document_id, {
-            pages: prepared_pages,
-            page_count: prepared_pages.length,
-          })
+      const existing_doc_id = linked_document_id || active_document_id;
+      // Reuse the existing document id so clicking Save Document then Process OCR never duplicates folders
+      const saved_document = existing_doc_id
+        ? await update_extracted_fields(
+            existing_doc_id,
+            linked_document_id
+              ? {
+                  pages: prepared_pages,
+                  page_count: prepared_pages.length,
+                }
+              : {
+                  reference_number,
+                  document_title: document_title || "Scanned Document",
+                  category_key: selected_category.category_key,
+                  category_name: selected_category.category_name,
+                  folder_name: selected_category.folder_name,
+                  department_name: department_name || selected_category.default_department,
+                  pages: prepared_pages,
+                  page_count: prepared_pages.length,
+                }
+          )
         : await save_document({
             reference_number,
             document_title: document_title || "Scanned Document",
@@ -325,7 +342,10 @@ export default function NewScan() {
             processing_status: "scanned",
             uploaded_by_label: "Scanner Station 01",
           });
-      set_processing_status(linked_document_id ? saved_document.processing_status || "scanned" : "scanned");
+      if (saved_document?.document_id) {
+        set_active_document_id(saved_document.document_id);
+      }
+      set_processing_status(existing_doc_id ? saved_document.processing_status || "scanned" : "scanned");
       if (saved_document.using_mock) {
         set_scan_status_text("Bridge offline — saved in memory only (not written to D: drive)");
         show_toast("Bridge offline — not saved to D: drive", "error");
@@ -333,12 +353,16 @@ export default function NewScan() {
         set_scan_status_text(
           linked_document_id
             ? `Attached scan to ${saved_document.reference_number}`
-            : `Saved ${saved_document.reference_number} to ${selected_category.folder_name}`
+            : existing_doc_id
+              ? `Updated ${saved_document.reference_number} in ${selected_category.folder_name}`
+              : `Saved ${saved_document.reference_number} to ${selected_category.folder_name}`
         );
         show_toast(
           linked_document_id
             ? `Scan attached to ${saved_document.reference_number}`
-            : `Saved ${saved_document.reference_number} to D:\\SKM OCR Smart Scanner\\${selected_category.folder_name}`,
+            : existing_doc_id
+              ? `Updated ${saved_document.reference_number}`
+              : `Saved ${saved_document.reference_number} to D:\\SKM OCR Smart Scanner\\${selected_category.folder_name}`,
           "success"
         );
       }
@@ -373,10 +397,20 @@ export default function NewScan() {
         return;
       }
 
-      set_scan_status_text("Running fast OCR on scanned image...");
-      await process_document_ocr(saved_document.document_id, (stage_item) => {
-        set_scan_status_text(`OCR: ${stage_item.stage_name} (${stage_item.progress_percent}%)`);
-      });
+      set_scan_status_text(
+        ocr_engine === "unlimited_ocr"
+          ? "Sending page(s) to Unlimited-OCR server..."
+          : ocr_engine === "smoldocling"
+            ? "Running SmolDocling OCR..."
+            : "Running fast OCR on scanned image..."
+      );
+      await process_document_ocr(
+        saved_document.document_id,
+        (stage_item) => {
+          set_scan_status_text(`OCR: ${stage_item.stage_name} (${stage_item.progress_percent}%)`);
+        },
+        { engine_name: ocr_engine }
+      );
 
       // Remember optional table format preference before opening OCR review
       set_ocr_view_format(prefer_table_format ? "table" : "json");
@@ -669,6 +703,17 @@ export default function NewScan() {
             <p className="mb-2 text-xs font-medium text-slate-500">Processing status</p>
             <StatusBadge status_key={processing_status} />
           </div>
+
+          <label className="mb-1 block text-xs font-medium text-slate-500">OCR Engine</label>
+          <select
+            className="mb-4 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            value={ocr_engine}
+            onChange={(event) => set_ocr_engine(event.target.value)}
+          >
+            <option value="tesseract">Tesseract (Fast, Local)</option>
+            <option value="unlimited_ocr">Unlimited-OCR (baidu/Unlimited-OCR Server)</option>
+            <option value="smoldocling">SmolDocling-256M (Browser)</option>
+          </select>
 
           <label className="mb-4 flex cursor-pointer items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
             <input

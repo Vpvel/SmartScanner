@@ -593,6 +593,15 @@ export const get_document_by_id = async (document_id) => {
   };
 };
 
+const CATEGORY_REF_PREFIX = {
+  vehicle_entry: "SGE",
+  material_inwards: "MIN",
+  returnable_gate_pass: "RGP",
+  egg_purchasing: "EGI",
+  material_outwards_non_returnable: "MON",
+  manual_entries: "MAN",
+};
+
 /**
  * Create a new document folder under the chosen category on D: drive.
  */
@@ -606,9 +615,33 @@ export const save_document = async (document_payload = {}) => {
     ? validate_document_id(document_payload.document_id)
     : create_document_id(prefix_text);
 
-  const reference_number =
-    String(document_payload.reference_number || "").trim() ||
-    create_document_id(entry_source === "manual" ? "MAN" : "REF");
+  let raw_ref = String(document_payload.reference_number || "").trim();
+  let auto_id_reassigned = false;
+  const workflow_type = document_payload.workflow_type || "";
+  const ref_prefix =
+    CATEGORY_REF_PREFIX[workflow_type] ||
+    CATEGORY_REF_PREFIX[category_item.category_key] ||
+    (entry_source === "manual" ? "MAN" : "REF");
+
+  // Enforce unique sequential auto-IDs for manual entries (prevents duplicate SGE/MIN/RGP/EGI/MAN)
+  if (entry_source === "manual") {
+    const existing_entries = await read_all_document_entries();
+    const is_duplicate =
+      raw_ref &&
+      existing_entries.some(
+        (entry_item) =>
+          String(entry_item.document.reference_number || "").toLowerCase() === raw_ref.toLowerCase()
+      );
+    if (!raw_ref || raw_ref.toUpperCase() === "AUTO" || is_duplicate) {
+      const next_seq = await get_next_reference_number(ref_prefix);
+      raw_ref = next_seq.reference_number;
+      auto_id_reassigned = Boolean(is_duplicate);
+    }
+  } else if (!raw_ref) {
+    raw_ref = create_document_id("REF");
+  }
+
+  const reference_number = raw_ref;
   const folder_label = `${sanitize_segment(reference_number, "DOC")}__${document_id}`;
   const category_dir = ensure_inside_root(path.join(STORAGE_ROOT, category_item.folder_name));
   const doc_dir = ensure_inside_root(path.join(category_dir, folder_label));
@@ -623,14 +656,38 @@ export const save_document = async (document_payload = {}) => {
   }
   const pages_meta = await write_page_files(doc_dir, incoming_pages);
 
-  const extracted_fields =
+  // Keep workflow_data and ocr_json aligned if backend assigned a fresh sequential ID
+  const synced_workflow_data =
+    document_payload.workflow_data && typeof document_payload.workflow_data === "object"
+      ? { ...document_payload.workflow_data }
+      : null;
+  const synced_fields =
     document_payload.extracted_fields && typeof document_payload.extracted_fields === "object"
-      ? document_payload.extracted_fields
+      ? { ...document_payload.extracted_fields }
       : {};
-  const ocr_json =
+  const synced_ocr_json =
     document_payload.ocr_json && typeof document_payload.ocr_json === "object"
-      ? document_payload.ocr_json
-      : extracted_fields;
+      ? { ...document_payload.ocr_json }
+      : { ...synced_fields };
+
+  if (entry_source === "manual" && synced_workflow_data) {
+    if (workflow_type === "vehicle_entry") {
+      synced_workflow_data.gate_entry_no = reference_number;
+      synced_fields.gate_entry_no = reference_number;
+      synced_ocr_json.gate_entry_no = reference_number;
+    } else if (workflow_type === "material_inwards" || workflow_type === "egg_purchasing") {
+      synced_workflow_data.inward_no = reference_number;
+      synced_fields.inward_no = reference_number;
+      synced_ocr_json.inward_no = reference_number;
+    } else if (workflow_type === "returnable_gate_pass") {
+      synced_workflow_data.pass_number = reference_number;
+      synced_fields.pass_number = reference_number;
+      synced_ocr_json.pass_number = reference_number;
+    }
+  }
+
+  const extracted_fields = synced_fields;
+  const ocr_json = synced_ocr_json;
   const extracted_text =
     typeof document_payload.extracted_text === "string" && document_payload.extracted_text.trim()
       ? document_payload.extracted_text
@@ -675,11 +732,8 @@ export const save_document = async (document_payload = {}) => {
     ocr_json,
     ocr_table: Array.isArray(document_payload.ocr_table) ? document_payload.ocr_table : [],
     ocr_table_json: document_payload.ocr_table_json || {},
-    workflow_type: document_payload.workflow_type || "",
-    workflow_data:
-      document_payload.workflow_data && typeof document_payload.workflow_data === "object"
-        ? document_payload.workflow_data
-        : null,
+    workflow_type,
+    workflow_data: synced_workflow_data,
     extracted_text,
     ocr_engine: document_payload.ocr_engine || "",
     ocr_engine_version: document_payload.ocr_engine_version || "",
@@ -712,6 +766,7 @@ export const save_document = async (document_payload = {}) => {
   return {
     ...document_record,
     ...alert_meta,
+    auto_id_reassigned,
     storage_mode: mode,
     pages: hydrated_pages,
   };
@@ -859,6 +914,46 @@ export const delete_document = async (document_id) => {
     delete_sqlite_document(document_id);
   }
   return true;
+};
+
+/**
+ * Auto-save a standalone scanned JPG image into <Category>\Scanned Images\ on D: drive
+ * (does not create a document.json, so listings and sequential auto-IDs stay clean).
+ */
+export const save_standalone_scan_image = async ({
+  category_key = "manual_entries",
+  reference_number = "SCAN",
+  image_url = "",
+  page_number = 1,
+} = {}) => {
+  await ensure_storage_structure();
+  const category_item = resolve_category(category_key);
+  const parsed = parse_data_url(image_url);
+  if (!parsed || !parsed.mime_type.startsWith("image/")) {
+    throw new Error("Invalid image data URL — expected image/jpeg");
+  }
+  const ext = parsed.file_ext === "jpeg" ? "jpg" : parsed.file_ext;
+  const safe_ref = sanitize_segment(reference_number, "SCAN");
+  const safe_page = Math.max(1, Number(page_number) || 1);
+  const scans_dir = ensure_inside_root(
+    path.join(STORAGE_ROOT, category_item.folder_name, "Scanned Images")
+  );
+  await fs.mkdir(scans_dir, { recursive: true });
+  const file_name = `${safe_ref}_page_${safe_page}_${Date.now()}.${ext}`;
+  const file_path = ensure_inside_root(path.join(scans_dir, file_name));
+  const temp_path = `${file_path}.tmp`;
+  await fs.writeFile(temp_path, parsed.image_buffer);
+  await fs.rename(temp_path, file_path);
+
+  return {
+    file_name,
+    file_path,
+    folder_path: scans_dir,
+    category_key: category_item.category_key,
+    category_name: category_item.category_name,
+    mime_type: parsed.mime_type,
+    size_bytes: parsed.image_buffer.length,
+  };
 };
 
 /**

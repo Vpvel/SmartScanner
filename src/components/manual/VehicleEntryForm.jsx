@@ -18,9 +18,12 @@ export default function VehicleEntryForm({
   errors = {},
   on_clear_error,
   on_refresh_gate_no,
+  is_id_locked = true,
+  is_generating_id = false,
   pages,
   on_pages_change,
   on_attachment_error,
+  scan_context = null,
 }) {
   const set_field = (field_key, field_value) => {
     on_change({ ...form_data, [field_key]: field_value });
@@ -40,9 +43,13 @@ export default function VehicleEntryForm({
             <input
               id="ve-gate-no"
               data-field-key="gate_entry_no"
+              readOnly={is_id_locked}
+              placeholder={is_generating_id ? "Generating..." : "SGE-0001"}
               className={get_input_class(
                 Boolean(errors.gate_entry_no),
-                "border-blue-300 bg-blue-50/60 font-mono font-semibold text-blue-900 uppercase"
+                `border-blue-300 bg-blue-50/60 font-mono font-semibold text-blue-900 uppercase ${
+                  is_id_locked ? "cursor-not-allowed" : ""
+                }`
               )}
               value={form_data.gate_entry_no || ""}
               onChange={(event) => set_field("gate_entry_no", event.target.value.toUpperCase())}
@@ -230,6 +237,7 @@ export default function VehicleEntryForm({
         pages={pages}
         on_change={on_pages_change}
         on_error={on_attachment_error}
+        scan_context={scan_context}
       />
     </div>
   );

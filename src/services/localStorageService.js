@@ -89,6 +89,27 @@ export const save_local_document = async (document_payload) => {
 };
 
 /**
+ * Auto-save a scanned JPG image immediately to D:\SKM OCR Smart Scanner\<Category>\Scanned Images\.
+ */
+export const save_local_image = async ({
+  category_key = "manual_entries",
+  reference_number = "SCAN",
+  image_url,
+  page_number = 1,
+}) => {
+  const response_data = await storage_client.post("/storage/save-image", {
+    category_key,
+    reference_number,
+    image_url,
+    page_number,
+  });
+  logInfo("Auto-saved scanned image locally", {
+    file_path: response_data.data?.file_path,
+  });
+  return response_data.data;
+};
+
+/**
  * Update an existing document on D: drive.
  */
 export const update_local_document = async (document_id, update_payload) => {

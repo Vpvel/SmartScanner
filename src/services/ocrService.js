@@ -181,11 +181,13 @@ const finalize_document_ocr = (document_data, recognition_result) => {
   const resolved_title =
     json_build.detected_title || document_data.document_title || "Scanned Document";
   const engine_label =
-    recognition_result.recognition_version === "smoldocling"
-      ? "SmolDocling-256M-preview"
-      : recognition_result.recognition_version === "v2"
-        ? `Text Recognition v2 (${recognition_result.engine_version || "PP-OCRv6"})`
-        : `Tesseract ${recognition_result.engine_version || "fast"}`;
+    recognition_result.recognition_version === "unlimited_ocr"
+      ? "Unlimited-OCR (baidu/Unlimited-OCR)"
+      : recognition_result.recognition_version === "smoldocling"
+        ? "SmolDocling-256M-preview"
+        : recognition_result.recognition_version === "v2"
+          ? `Text Recognition v2 (${recognition_result.engine_version || "PP-OCRv6"})`
+          : `Tesseract ${recognition_result.engine_version || "fast"}`;
 
   return {
     ...document_data,
@@ -221,27 +223,39 @@ const finalize_document_ocr = (document_data, recognition_result) => {
 };
 
 /**
- * Full-document OCR via selected engine (tesseract | smoldocling | v2).
+ * Full-document OCR via selected engine (tesseract | smoldocling | unlimited_ocr | v2).
  */
 const run_ocr_on_document = async (document_data, on_progress, engine_name = "tesseract") => {
   emit_progress(on_progress, "Receive image", 6);
 
-  const first_page = document_data.pages?.[0];
-  if (!first_page?.image_url) {
+  const page_urls = (document_data.pages || [])
+    .map((page_item) => page_item?.image_url)
+    .filter(Boolean);
+  const first_page_url = page_urls[0];
+  if (!first_page_url) {
     throw new Error("No scanned page image found for OCR");
   }
 
   let recognition_result;
-  if (engine_name === "smoldocling") {
+  if (engine_name === "unlimited_ocr") {
+    emit_progress(on_progress, "Unlimited-OCR (baidu/Unlimited-OCR)", 12);
+    const { run_unlimited_ocr } = await import("./ocrEngines/unlimitedOcr");
+    // Pass all pages in one shot to leverage Unlimited-OCR long-horizon parsing
+    recognition_result = await run_unlimited_ocr(page_urls, on_progress, {
+      progress_start: 16,
+      progress_end: 90,
+      max_width: 1600,
+    });
+  } else if (engine_name === "smoldocling") {
     emit_progress(on_progress, "SmolDocling-256M-preview", 15);
     const { run_smol_docling_ocr } = await import("./ocrEngines/smolDoclingOcr");
-    recognition_result = await run_smol_docling_ocr(first_page.image_url, on_progress, {
+    recognition_result = await run_smol_docling_ocr(first_page_url, on_progress, {
       progress_start: 20,
       progress_end: 90,
       max_width: 1280,
     });
   } else {
-    recognition_result = await run_text_recognition(first_page.image_url, on_progress, {
+    recognition_result = await run_text_recognition(first_page_url, on_progress, {
       progress_start: 20,
       progress_end: 90,
       max_width: 1200,
@@ -252,6 +266,9 @@ const run_ocr_on_document = async (document_data, on_progress, engine_name = "te
   const finalized_document = finalize_document_ocr(document_data, recognition_result);
   if (recognition_result.doctags_text) {
     finalized_document.doctags_text = recognition_result.doctags_text;
+  }
+  if (recognition_result.markdown_text) {
+    finalized_document.markdown_text = recognition_result.markdown_text;
   }
   emit_progress(on_progress, "Text Recognition complete", 100);
   return finalized_document;
@@ -370,7 +387,12 @@ export const get_ocr_history = async () => {
       .map((item) => ({
         history_id: `ocr_${item.document_id}`,
         reference_number: item.reference_number,
-        stage_name: item.entry_source === "manual" ? "Manual Entry" : item.ocr_engine || "OCR Completed",
+        stage_name:
+          item.entry_source === "manual" && item.ocr_engine
+            ? `Manual Entry · ${item.ocr_engine}`
+            : item.entry_source === "manual"
+              ? "Manual Entry"
+              : item.ocr_engine || "OCR Completed",
         confidence_percent: item.ocr_confidence || 0,
         processed_at: new Date(item.updated_at || item.scan_date).toLocaleString(),
       }));

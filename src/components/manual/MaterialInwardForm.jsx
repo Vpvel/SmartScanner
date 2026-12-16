@@ -27,9 +27,14 @@ export default function MaterialInwardForm({
   on_change,
   errors = {},
   on_clear_error,
+  is_id_locked = true,
+  is_generating_id = false,
+  vehicle_entries = [],
+  on_select_gate_entry,
   pages,
   on_pages_change,
   on_attachment_error,
+  scan_context = null,
 }) {
   const items = Array.isArray(form_data.materials) && form_data.materials.length > 0
     ? form_data.materials
@@ -111,12 +116,16 @@ export default function MaterialInwardForm({
             <input
               id="mi-inward-no"
               data-field-key="inward_no"
+              readOnly={is_id_locked}
+              placeholder={is_generating_id ? "Generating..." : "MIN-0001"}
               className={get_input_class(
                 Boolean(errors.inward_no),
-                "border-emerald-300 bg-emerald-50/60 font-mono font-semibold text-emerald-900"
+                `border-emerald-300 bg-emerald-50/60 font-mono font-semibold text-emerald-900 ${
+                  is_id_locked ? "cursor-not-allowed" : ""
+                }`
               )}
               value={form_data.inward_no || ""}
-              onChange={(event) => set_field("inward_no", event.target.value)}
+              onChange={(event) => set_field("inward_no", event.target.value.toUpperCase())}
             />
             <FieldError message={errors.inward_no} />
           </div>
@@ -126,18 +135,37 @@ export default function MaterialInwardForm({
               htmlFor="mi-gate-entry"
               className="mb-1 block text-xs font-medium text-slate-600"
             >
-              Gate Entry No. <span className="font-normal text-slate-400">(optional SGE-xxxx)</span>
+              Gate Entry No.{" "}
+              <span className="font-normal text-slate-400">
+                {vehicle_entries.length > 0 ? "(pick SGE to auto-fill)" : "(optional SGE-xxxx)"}
+              </span>
             </label>
             <input
               id="mi-gate-entry"
+              list="mi-sge-list"
               data-field-key="gate_entry_no"
               className={get_input_class(Boolean(errors.gate_entry_no), "font-mono uppercase")}
               placeholder="e.g. SGE-0001"
               value={form_data.gate_entry_no || ""}
-              onChange={(event) =>
-                set_field("gate_entry_no", event.target.value.toUpperCase())
-              }
+              onChange={(event) => {
+                const next_val = event.target.value.toUpperCase();
+                set_field("gate_entry_no", next_val);
+                if (typeof on_select_gate_entry === "function") {
+                  on_select_gate_entry(next_val);
+                }
+              }}
             />
+            <datalist id="mi-sge-list">
+              {vehicle_entries.map((entry_item) => (
+                <option
+                  key={entry_item.document_id}
+                  value={entry_item.reference_number}
+                >
+                  {entry_item.workflow_data?.vehicle_number || ""} ·{" "}
+                  {entry_item.workflow_data?.driver_name || ""}
+                </option>
+              ))}
+            </datalist>
             <FieldError message={errors.gate_entry_no} />
           </div>
 
@@ -530,6 +558,7 @@ export default function MaterialInwardForm({
         pages={pages}
         on_change={on_pages_change}
         on_error={on_attachment_error}
+        scan_context={scan_context}
       />
     </div>
   );

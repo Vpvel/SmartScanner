@@ -1,10 +1,9 @@
 /**
- * ManualEntry — 4-workflow gate & inward hub matching the reference image,
- * plus free-form Custom Key/Value entries.
- * Process: pick workflow tab (1. Vehicle Entry SGE-xxxx, 2. Material Inward,
- * 3. Returnable Gate Pass w/ overdue alerts, 4. Egg Inward, + Custom),
- * persist structured workflow_data + ocr.json + optional photos to D: drive,
- * and run 1-click stage transitions on saved records.
+ * ManualEntry — professional, user-friendly gate & inward entry hub.
+ * Process: generate unique sequential IDs (SGE/MIN/RGP/EGI/MAN) from D: drive
+ * with lock/refresh controls, auto-fill vehicle/driver from existing SGE gate
+ * entries, validate inline, save to D: folders/SQLite, and manage recent records
+ * with collapsible JSON preview.
  */
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -12,19 +11,25 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Egg,
   FilePenLine,
   FolderOpen,
   Library,
+  Lock,
   LogOut,
   PackageCheck,
   Plus,
   Recycle,
   RefreshCw,
   Save,
+  Search,
+  Server,
   Trash2,
   Truck,
+  Unlock,
 } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
@@ -33,6 +38,7 @@ import VehicleEntryForm from "../components/manual/VehicleEntryForm";
 import MaterialInwardForm from "../components/manual/MaterialInwardForm";
 import ReturnableGatePassForm from "../components/manual/ReturnableGatePassForm";
 import EggInwardForm from "../components/manual/EggInwardForm";
+import AttachmentPicker from "../components/manual/AttachmentPicker";
 import {
   DOCUMENT_CATEGORIES,
   get_category_folder_path,
@@ -56,8 +62,10 @@ import {
   get_next_reference_number,
   open_local_folder,
 } from "../services/localStorageService";
+import { get_unlimited_ocr_status } from "../services/ocrEngines/unlimitedOcr";
 import { useAppContext } from "../context/AppContext";
 import { copy_text_to_clipboard, create_opaque_id, logError } from "../utils/common";
+import { prepare_pages_for_storage } from "../utils/imageHelpers";
 import { get_input_class, validate_workflow_fields } from "../utils/manualValidation";
 
 const WORKFLOW_ICONS = {
@@ -74,13 +82,16 @@ const create_empty_custom_row = () => ({
   field_value: "",
 });
 
+/**
+ * Initialize clean workflow form state with blank ID until live auto-ID loads.
+ */
 const get_default_form_state = (workflow_key, generated_ref = "") => {
   const today = get_today_iso_date();
   const now_dt = get_now_datetime_local();
 
   if (workflow_key === "vehicle_entry") {
     return {
-      gate_entry_no: generated_ref || "SGE-0001",
+      gate_entry_no: generated_ref,
       movement_type: "Inward",
       vehicle_number: "",
       driver_name: "",
@@ -95,14 +106,16 @@ const get_default_form_state = (workflow_key, generated_ref = "") => {
   }
   if (workflow_key === "material_inwards") {
     return {
-      inward_no: generated_ref || "MIN-0001",
+      inward_no: generated_ref,
       gate_entry_no: "",
       supplier_name: "",
       dc_invoice_number: "",
       dc_invoice_date: today,
       vehicle_number: "",
       driver_name: "",
-      materials: [{ row_id: create_opaque_id("mat"), material_name: "", quantity: "", unit: "Nos", packages: "" }],
+      materials: [
+        { row_id: create_opaque_id("mat"), material_name: "", quantity: "", unit: "Nos", packages: "" },
+      ],
       verified_by: "",
       exit_time: "",
       status: "pending_verification",
@@ -111,14 +124,16 @@ const get_default_form_state = (workflow_key, generated_ref = "") => {
   }
   if (workflow_key === "returnable_gate_pass") {
     return {
-      pass_number: generated_ref || "RGP-0001",
+      pass_number: generated_ref,
       gate_entry_no: "",
       issued_to: "",
       department_name: "Stores / Dispatch",
       purpose: "",
       expected_return_date: today,
       vehicle_number: "",
-      materials: [{ row_id: create_opaque_id("rgp"), material_name: "", quantity: "", unit: "Nos", returned_qty: "0" }],
+      materials: [
+        { row_id: create_opaque_id("rgp"), material_name: "", quantity: "", unit: "Nos", returned_qty: "0" },
+      ],
       approval_status: "awaiting_approval",
       approved_by: "",
       outward_time: "",
@@ -128,7 +143,7 @@ const get_default_form_state = (workflow_key, generated_ref = "") => {
   }
   if (workflow_key === "egg_purchasing") {
     return {
-      inward_no: generated_ref || "EGI-0001",
+      inward_no: generated_ref,
       gate_entry_no: "",
       supplier_name: "",
       vehicle_number: "",
@@ -147,7 +162,7 @@ const get_default_form_state = (workflow_key, generated_ref = "") => {
   }
   return {
     target_category_key: "manual_entries",
-    reference_number: generated_ref || create_opaque_id("MAN"),
+    reference_number: generated_ref,
     document_title: "",
     entry_date: today,
     department_name: "Manual Entry",
@@ -181,6 +196,28 @@ const fetch_next_ref_safe = async (prefix) => {
   }
 };
 
+const apply_ref_to_form = (workflow_key, previous_data, next_ref) => {
+  if (workflow_key === "vehicle_entry") {
+    return { ...previous_data, gate_entry_no: next_ref };
+  }
+  if (workflow_key === "material_inwards" || workflow_key === "egg_purchasing") {
+    return { ...previous_data, inward_no: next_ref };
+  }
+  if (workflow_key === "returnable_gate_pass") {
+    return { ...previous_data, pass_number: next_ref };
+  }
+  return { ...previous_data, reference_number: next_ref };
+};
+
+const get_active_id_value = (workflow_key, form_data) => {
+  if (workflow_key === "vehicle_entry") return form_data.gate_entry_no || "";
+  if (workflow_key === "material_inwards" || workflow_key === "egg_purchasing") {
+    return form_data.inward_no || "";
+  }
+  if (workflow_key === "returnable_gate_pass") return form_data.pass_number || "";
+  return form_data.reference_number || "";
+};
+
 export default function ManualEntry() {
   const navigate_to = useNavigate();
   const [search_params, set_search_params] = useSearchParams();
@@ -196,10 +233,21 @@ export default function ManualEntry() {
   const [active_tab, set_active_tab] = useState(initial_tab);
   const [form_data, set_form_data] = useState(() => get_default_form_state(initial_tab));
   const [attached_pages, set_attached_pages] = useState([]);
-  const [editing_doc, setEditingDoc] = useState(null);
+  const [editing_doc, set_editing_doc] = useState(null);
   const [field_errors, set_field_errors] = useState({});
+  const [is_id_locked, set_is_id_locked] = useState(true);
+  const [is_generating_id, set_is_generating_id] = useState(true);
   const [is_saving, set_is_saving] = useState(false);
   const [last_saved_doc, set_last_saved_doc] = useState(null);
+  const [show_json_preview, set_show_json_preview] = useState(false);
+  const [recent_search, set_recent_search] = useState("");
+
+  const [storage_info, set_storage_info] = useState(null);
+  const [unlimited_status, set_unlimited_status] = useState(null);
+  const [recent_records, set_recent_records] = useState([]);
+  const [vehicle_entries, set_vehicle_entries] = useState([]);
+  const [return_alerts, set_return_alerts] = useState([]);
+  const [is_loading_records, set_is_loading_records] = useState(false);
 
   const clear_field_error = (field_key) => {
     set_field_errors((previous_errors) => {
@@ -218,11 +266,6 @@ export default function ManualEntry() {
     });
   };
 
-  const [storage_info, set_storage_info] = useState(null);
-  const [recent_records, set_recent_records] = useState([]);
-  const [return_alerts, set_return_alerts] = useState([]);
-  const [is_loading_records, set_is_loading_records] = useState(false);
-
   const active_tab_meta = useMemo(
     () => MANUAL_WORKFLOW_TABS.find((item) => item.key === active_tab) || MANUAL_WORKFLOW_TABS[0],
     [active_tab]
@@ -237,6 +280,8 @@ export default function ManualEntry() {
     () => get_category_folder_path(effective_category_key, storage_info?.storage_root),
     [effective_category_key, storage_info?.storage_root]
   );
+
+  const active_id_value = get_active_id_value(active_tab, form_data);
 
   // Build live JSON preview & snapshot matching ocr.json format
   const snapshot_data = useMemo(() => {
@@ -260,13 +305,17 @@ export default function ManualEntry() {
   const refresh_sidebar_data = async (tab_key = active_tab) => {
     set_is_loading_records(true);
     try {
-      const [info_res, docs_res, rgp_res] = await Promise.all([
+      const [info_res, docs_res, ve_res, rgp_res, uocr_res] = await Promise.all([
         get_local_storage_info().catch(() => null),
         search_documents({ category_key: tab_key }).catch(() => ({ documents: [] })),
+        search_documents({ category_key: "vehicle_entry" }).catch(() => ({ documents: [] })),
         search_documents({ category_key: "returnable_gate_pass" }).catch(() => ({ documents: [] })),
+        get_unlimited_ocr_status().catch(() => null),
       ]);
       set_storage_info(info_res);
-      set_recent_records((docs_res.documents || []).slice(0, 12));
+      set_unlimited_status(uocr_res);
+      set_recent_records((docs_res.documents || []).slice(0, 25));
+      set_vehicle_entries((ve_res.documents || []).slice(0, 25));
       set_return_alerts(
         (rgp_res.documents || []).filter(
           (item) => item.return_alert === "overdue" || item.return_alert === "due_soon"
@@ -277,21 +326,24 @@ export default function ManualEntry() {
     }
   };
 
-  // Bootstrap initial tab ref number + live records
+  // Load next sequential unique ID + live sidebar data whenever active tab changes
   useEffect(() => {
     let is_cancelled = false;
     const init = async () => {
-      const prefix =
-        active_tab === "manual_entries" ? "MAN" : active_tab_meta.reference_prefix;
-      const [next_ref, info_res, docs_res, rgp_res] = await Promise.all([
-        prefix === "MAN" ? Promise.resolve(create_opaque_id("MAN")) : fetch_next_ref_safe(prefix),
+      set_is_generating_id(true);
+      const [next_ref, info_res, docs_res, ve_res, rgp_res, uocr_res] = await Promise.all([
+        fetch_next_ref_safe(active_tab_meta.reference_prefix),
         get_local_storage_info().catch(() => null),
         search_documents({ category_key: active_tab }).catch(() => ({ documents: [] })),
+        search_documents({ category_key: "vehicle_entry" }).catch(() => ({ documents: [] })),
         search_documents({ category_key: "returnable_gate_pass" }).catch(() => ({ documents: [] })),
+        get_unlimited_ocr_status().catch(() => null),
       ]);
       if (is_cancelled) return;
       set_storage_info(info_res);
-      set_recent_records((docs_res.documents || []).slice(0, 12));
+      set_unlimited_status(uocr_res);
+      set_recent_records((docs_res.documents || []).slice(0, 25));
+      set_vehicle_entries((ve_res.documents || []).slice(0, 25));
       set_return_alerts(
         (rgp_res.documents || []).filter(
           (item) => item.return_alert === "overdue" || item.return_alert === "due_soon"
@@ -299,17 +351,9 @@ export default function ManualEntry() {
       );
       set_form_data((previous_data) => {
         if (editing_doc) return previous_data;
-        if (active_tab === "vehicle_entry") {
-          return { ...previous_data, gate_entry_no: next_ref };
-        }
-        if (active_tab === "material_inwards" || active_tab === "egg_purchasing") {
-          return { ...previous_data, inward_no: next_ref };
-        }
-        if (active_tab === "returnable_gate_pass") {
-          return { ...previous_data, pass_number: next_ref };
-        }
-        return previous_data;
+        return apply_ref_to_form(active_tab, previous_data, next_ref);
       });
+      set_is_generating_id(false);
     };
     init();
     return () => {
@@ -324,38 +368,78 @@ export default function ManualEntry() {
       MANUAL_WORKFLOW_TABS.find((item) => item.key === next_tab_key) || MANUAL_WORKFLOW_TABS[0];
     set_active_tab(next_tab_key);
     set_search_params({ tab: next_tab_key });
-    setEditingDoc(null);
+    set_editing_doc(null);
     set_attached_pages([]);
     set_field_errors({});
-    const generated_ref =
-      next_tab_key === "manual_entries"
-        ? create_opaque_id("MAN")
-        : await fetch_next_ref_safe(next_meta.reference_prefix);
-    const fresh_form = get_default_form_state(next_tab_key, generated_ref);
+    set_is_id_locked(true);
+    set_is_generating_id(true);
+    set_recent_search("");
+    const fresh_form = get_default_form_state(next_tab_key, "");
     set_form_data(prefill_data ? { ...fresh_form, ...prefill_data } : fresh_form);
+
+    const generated_ref = await fetch_next_ref_safe(next_meta.reference_prefix);
+    set_form_data((prev) => apply_ref_to_form(next_tab_key, prev, generated_ref));
+    set_is_generating_id(false);
   };
 
-  const handle_refresh_gate_no = async () => {
-    const next_ref = await fetch_next_ref_safe("SGE");
-    set_form_data((prev) => ({ ...prev, gate_entry_no: next_ref }));
-    show_toast(`Generated ${next_ref}`, "success");
+  const handle_regenerate_id = async () => {
+    if (editing_doc) {
+      return;
+    }
+    set_is_generating_id(true);
+    const next_ref = await fetch_next_ref_safe(active_tab_meta.reference_prefix);
+    set_form_data((prev) => apply_ref_to_form(active_tab, prev, next_ref));
+    set_is_generating_id(false);
+    clear_field_error("gate_entry_no");
+    clear_field_error("inward_no");
+    show_toast(`Auto-generated ${next_ref}`, "success");
   };
 
   const handle_reset_form = async () => {
-    setEditingDoc(null);
+    set_editing_doc(null);
     set_attached_pages([]);
     set_field_errors({});
-    const generated_ref =
-      active_tab === "manual_entries"
-        ? create_opaque_id("MAN")
-        : await fetch_next_ref_safe(active_tab_meta.reference_prefix);
-    set_form_data(get_default_form_state(active_tab, generated_ref));
+    set_is_id_locked(true);
+    set_is_generating_id(true);
+    set_form_data(get_default_form_state(active_tab, ""));
+    const generated_ref = await fetch_next_ref_safe(active_tab_meta.reference_prefix);
+    set_form_data((prev) => apply_ref_to_form(active_tab, prev, generated_ref));
+    set_is_generating_id(false);
+  };
+
+  /**
+   * Auto-fill vehicle & driver details when user selects an existing SGE gate entry.
+   */
+  const handle_select_gate_entry = (selected_sge) => {
+    const clean_code = String(selected_sge || "").trim().toUpperCase();
+    if (!clean_code) return;
+    const matched = vehicle_entries.find(
+      (entry_item) => String(entry_item.reference_number || "").toUpperCase() === clean_code
+    );
+    if (!matched?.workflow_data) return;
+    const wf = matched.workflow_data;
+    set_form_data((prev) => ({
+      ...prev,
+      gate_entry_no: matched.reference_number,
+      vehicle_number: wf.vehicle_number || prev.vehicle_number || "",
+      ...(active_tab === "material_inwards" || active_tab === "egg_purchasing"
+        ? { driver_name: wf.driver_name || prev.driver_name || "" }
+        : {}),
+      ...(active_tab === "egg_purchasing"
+        ? { driver_phone: wf.driver_phone || prev.driver_phone || "" }
+        : {}),
+    }));
+    clear_field_error("vehicle_number");
+    clear_field_error("driver_name");
+    clear_field_error("driver_phone");
+    show_toast(`Auto-filled details from ${matched.reference_number}`, "info");
   };
 
   const resolve_reference_and_title = () => {
+    const fallback_id = active_id_value || "AUTO";
     if (active_tab === "vehicle_entry") {
       return {
-        reference_number: form_data.gate_entry_no || "SGE-0001",
+        reference_number: fallback_id,
         document_title: `${form_data.movement_type || "Entry"} · ${form_data.vehicle_number || "Vehicle"} — ${form_data.driver_name || ""}`.trim(),
         department_name: form_data.department_name || "Security / Gate",
         processing_status: form_data.status || "registered",
@@ -363,7 +447,7 @@ export default function ManualEntry() {
     }
     if (active_tab === "material_inwards") {
       return {
-        reference_number: form_data.inward_no || "MIN-0001",
+        reference_number: fallback_id,
         document_title: `${form_data.supplier_name || "Supplier"} — DC/Inv ${form_data.dc_invoice_number || ""}`.trim(),
         department_name: "Stores / Inward",
         processing_status: form_data.status || "pending_verification",
@@ -371,7 +455,7 @@ export default function ManualEntry() {
     }
     if (active_tab === "returnable_gate_pass") {
       return {
-        reference_number: form_data.pass_number || "RGP-0001",
+        reference_number: fallback_id,
         document_title: `${form_data.issued_to || "Party"} — ${form_data.purpose || "Returnable"}`.trim(),
         department_name: form_data.department_name || "Stores / Dispatch",
         processing_status: form_data.status || "awaiting_approval",
@@ -379,14 +463,14 @@ export default function ManualEntry() {
     }
     if (active_tab === "egg_purchasing") {
       return {
-        reference_number: form_data.inward_no || "EGI-0001",
+        reference_number: fallback_id,
         document_title: `${form_data.supplier_name || "Egg Supplier"} — ${form_data.vehicle_number || ""}`.trim(),
         department_name: form_data.receiving_team || "Egg Receiving Team",
         processing_status: form_data.status || "pending_verification",
       };
     }
     return {
-      reference_number: form_data.reference_number || create_opaque_id("MAN"),
+      reference_number: fallback_id,
       document_title: form_data.document_title || "Manual Entry",
       department_name: form_data.department_name || "Manual Entry",
       processing_status: form_data.status || "approved",
@@ -419,6 +503,11 @@ export default function ManualEntry() {
     try {
       const category_meta = get_category_meta(effective_category_key);
       const header_meta = resolve_reference_and_title();
+      const prepared_pages =
+        attached_pages.length > 0 ? await prepare_pages_for_storage(attached_pages) : [];
+      if (prepared_pages.length > 0) {
+        set_attached_pages(prepared_pages);
+      }
       const workflow_data_clean =
         active_tab === "manual_entries"
           ? { entry_date: form_data.entry_date }
@@ -440,8 +529,8 @@ export default function ManualEntry() {
         workflow_data: workflow_data_clean,
         department_name: header_meta.department_name,
         processing_status: header_meta.processing_status,
-        page_count: attached_pages.length,
-        pages: attached_pages,
+        page_count: prepared_pages.length,
+        pages: prepared_pages,
         extracted_fields: snapshot_data.ocr_json,
         ocr_json: snapshot_data.ocr_json,
         ocr_table: snapshot_data.ocr_table,
@@ -466,6 +555,11 @@ export default function ManualEntry() {
         saved_record = await save_document(payload);
         if (saved_record.using_mock) {
           show_toast("Bridge offline — saved in memory only (not on D: drive)", "error");
+        } else if (saved_record.auto_id_reassigned) {
+          show_toast(
+            `Saved with fresh ID ${saved_record.reference_number} (previous ID already existed)`,
+            "info"
+          );
         } else {
           show_toast(
             `Saved ${saved_record.reference_number} to ${category_meta.folder_name}`,
@@ -478,8 +572,9 @@ export default function ManualEntry() {
       await refresh_sidebar_data(active_tab);
       if (reset_after) {
         await handle_reset_form();
-      } else if (!editing_doc) {
-        setEditingDoc(saved_record);
+      } else {
+        set_editing_doc(saved_record);
+        set_form_data((prev) => apply_ref_to_form(active_tab, prev, saved_record.reference_number));
       }
     } catch (error_data) {
       logError("Workflow save failed", { error_message: error_data.message });
@@ -492,9 +587,10 @@ export default function ManualEntry() {
   const handle_load_record = async (record_item) => {
     try {
       const full_doc = await get_document_by_id(record_item.document_id);
-      setEditingDoc(full_doc);
+      set_editing_doc(full_doc);
       set_attached_pages(full_doc.pages || []);
       set_field_errors({});
+      set_is_id_locked(true);
       if (active_tab === "manual_entries") {
         const custom_rows = Object.entries(full_doc.ocr_json || full_doc.extracted_fields || {}).map(
           ([field_key, field_value]) => ({
@@ -527,7 +623,7 @@ export default function ManualEntry() {
           status: full_doc.processing_status || loaded_wf.status || "draft",
         });
       }
-      show_toast(`Loaded ${full_doc.reference_number} for editing`, "info");
+      show_toast(`Loaded ${full_doc.reference_number}`, "info");
     } catch (error_data) {
       show_toast(error_data.message || "Failed to load record", "error");
     }
@@ -561,7 +657,7 @@ export default function ManualEntry() {
       });
       show_toast(`${record_item.reference_number}: ${audit_label}`, "success");
       if (editing_doc?.document_id === updated.document_id) {
-        setEditingDoc(updated);
+        set_editing_doc(updated);
         set_form_data((prev) => ({
           ...prev,
           ...(updates.workflow_patch || {}),
@@ -593,6 +689,36 @@ export default function ManualEntry() {
     }
   };
 
+  const filtered_recent_records = useMemo(() => {
+    const query = recent_search.trim().toLowerCase();
+    if (!query) return recent_records;
+    return recent_records.filter(
+      (item) =>
+        String(item.reference_number || "").toLowerCase().includes(query) ||
+        String(item.document_title || "").toLowerCase().includes(query) ||
+        String(item.processing_status || "").toLowerCase().includes(query)
+    );
+  }, [recent_records, recent_search]);
+
+  const scan_context = {
+    category_key: effective_category_key,
+    reference_number: active_id_value || active_tab_meta.reference_prefix || "SCAN",
+    document_id: editing_doc?.document_id || "",
+    on_toast: show_toast,
+    on_persist_pages: async (next_pages) => {
+      if (!editing_doc?.document_id) return null;
+      const prepared_pages = await prepare_pages_for_storage(next_pages);
+      const updated_doc = await update_extracted_fields(editing_doc.document_id, {
+        pages: prepared_pages,
+        page_count: prepared_pages.length,
+      });
+      set_editing_doc(updated_doc);
+      set_last_saved_doc(updated_doc);
+      await refresh_sidebar_data(active_tab);
+      return updated_doc;
+    },
+  };
+
   const count_map = {};
   (storage_info?.categories || []).forEach((item) => {
     count_map[item.category_key] = item.document_count || 0;
@@ -600,12 +726,18 @@ export default function ManualEntry() {
 
   const active_step_index = get_workflow_active_step(active_tab, form_data.status);
   const overdue_count = return_alerts.filter((item) => item.return_alert === "overdue").length;
+  const save_mode_label =
+    storage_info?.storage_mode === "sqlite"
+      ? "SQLite Only"
+      : storage_info?.storage_mode === "folder"
+        ? "D: Folder Only"
+        : "D: Folder + SQLite";
 
   return (
     <div>
       <PageHeader
-        title_text="Manual Entry & Gate Workflows"
-        subtitle_text="Vehicle Entry (SGE-xxxx), Material Inward, Returnable Gate Pass, Egg Inward, and Custom Entry"
+        title_text="Manual Entry"
+        subtitle_text="Structured gate & inward entries with auto-generated unique IDs"
         actions_slot={
           <>
             <Button variant="secondary" icon={FolderOpen} onClick={() => handle_open_folder()}>
@@ -616,10 +748,10 @@ export default function ManualEntry() {
               icon={Library}
               onClick={() => navigate_to("/document-library")}
             >
-              Document Library
+              Library
             </Button>
             <Button icon={Save} is_loading={is_saving} onClick={() => handle_save(false)}>
-              {editing_doc ? "Update Record" : "Save to D: Drive"}
+              {editing_doc ? "Update Entry" : "Save Entry"}
             </Button>
           </>
         }
@@ -640,12 +772,12 @@ export default function ManualEntry() {
             variant="secondary"
             onClick={() => switch_tab("returnable_gate_pass")}
           >
-            View Returnable Passes
+            Review Passes
           </Button>
         </section>
       ) : null}
 
-      {/* 4 image workflow cards + custom key/value tab */}
+      {/* Clean 5-tab workflow selector cards with Auto-ID prefix */}
       <section className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {MANUAL_WORKFLOW_TABS.map((tab_item) => {
           const IconComp = WORKFLOW_ICONS[tab_item.key] || FilePenLine;
@@ -656,10 +788,10 @@ export default function ManualEntry() {
               key={tab_item.key}
               type="button"
               onClick={() => switch_tab(tab_item.key)}
-              className={`flex flex-col overflow-hidden rounded-2xl border bg-white text-left shadow-sm transition ${
+              className={`group flex flex-col overflow-hidden rounded-2xl border bg-white text-left shadow-sm transition ${
                 is_active
                   ? tab_item.active_ring_class
-                  : "border-slate-200 hover:border-slate-300"
+                  : "border-slate-200 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow"
               }`}
             >
               <div
@@ -675,318 +807,456 @@ export default function ManualEntry() {
                   {doc_count}
                 </span>
               </div>
-              <div className="flex-1 px-3.5 py-2.5">
-                <p className="truncate text-xs font-medium text-slate-700">{tab_item.title}</p>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  {tab_item.key === "returnable_gate_pass" && overdue_count > 0
-                    ? `${overdue_count} overdue return(s)`
-                    : `${tab_item.steps.length} workflow steps`}
-                </p>
+              <div className="flex flex-1 items-center justify-between gap-2 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-slate-800">{tab_item.title}</p>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    {tab_item.key === "returnable_gate_pass" && overdue_count > 0
+                      ? `${overdue_count} overdue return(s)`
+                      : `${tab_item.steps.length} steps`}
+                  </p>
+                </div>
+                <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                  {tab_item.reference_prefix}
+                </span>
               </div>
             </button>
           );
         })}
       </section>
 
-      {/* Numbered step checklist from the reference image */}
-      <section className="mb-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <p className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
-          {active_tab_meta.number_label}. {active_tab_meta.title} — Process Flow
-        </p>
-        <div className="flex flex-wrap gap-2">
-          {active_tab_meta.steps.map((step_text, step_idx) => {
-            const is_done = step_idx <= active_step_index;
-            return (
-              <div
-                key={step_text}
-                className={`inline-flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs ${
-                  is_done
-                    ? `${active_tab_meta.badge_class} border-transparent font-medium`
-                    : "border-slate-200 bg-slate-50 text-slate-600"
-                }`}
-              >
-                <span
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                    is_done ? active_tab_meta.dot_class : "bg-slate-200 text-slate-600"
-                  }`}
-                >
-                  {step_idx + 1}
-                </span>
-                <span>{step_text}</span>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Main form (wider 8 cols for line-item alignment) + right panel */}
+      {/* Main form (8 cols) + right panel (4 cols) */}
       <div className="grid gap-6 xl:grid-cols-12">
-        <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-8">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+        <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm xl:col-span-8">
+          {/* Auto-ID & Save Mode Header Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-5 py-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-slate-900">
-                  {editing_doc
-                    ? `Editing ${editing_doc.reference_number}`
-                    : `New ${active_tab_meta.title}`}
-                </h2>
+                <span
+                  className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                    editing_doc
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-blue-600 text-white"
+                  }`}
+                >
+                  {editing_doc ? "Editing Record" : "Auto ID"}
+                </span>
+                <span className="font-mono text-lg font-bold tracking-tight text-slate-900">
+                  {is_generating_id ? "Generating..." : active_id_value || "—"}
+                </span>
                 <Link
                   to="/settings"
                   className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100"
                   title="Change local save mode in Settings"
                 >
-                  {storage_info?.storage_mode === "sqlite"
-                    ? "Save: SQLite Only"
-                    : storage_info?.storage_mode === "folder"
-                      ? "Save: D: Folder Only"
-                      : "Save: D: Folder + SQLite"}
+                  {save_mode_label}
+                </Link>
+                <Link
+                  to="/settings"
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset transition ${
+                    unlimited_status?.online
+                      ? "bg-indigo-50 text-indigo-700 ring-indigo-200 hover:bg-indigo-100"
+                      : "bg-amber-50 text-amber-800 ring-amber-200 hover:bg-amber-100"
+                  }`}
+                  title="Configure baidu/Unlimited-OCR server URL in Settings"
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      unlimited_status?.online ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                  />
+                  {unlimited_status?.online ? "Unlimited-OCR Online" : "Unlimited-OCR Offline"}
                 </Link>
               </div>
-              <p className="mt-0.5 break-all font-mono text-[11px] text-slate-500">
+              <p className="mt-1 break-all font-mono text-[11px] text-slate-500">
                 {target_folder_path}
               </p>
             </div>
-            {editing_doc ? (
-              <Button size="sm" variant="ghost" onClick={handle_reset_form}>
-                + Switch to New Entry
-              </Button>
-            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {!editing_doc ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => set_is_id_locked((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+                    title={is_id_locked ? "Unlock to edit ID manually" : "Lock auto-generated ID"}
+                  >
+                    {is_id_locked ? <Lock size={13} /> : <Unlock size={13} />}
+                    {is_id_locked ? "Locked" : "Manual ID"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handle_regenerate_id}
+                    disabled={is_generating_id}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                    title="Fetch next sequential unique ID"
+                  >
+                    <RefreshCw size={13} className={is_generating_id ? "animate-spin" : ""} />
+                    Next ID
+                  </button>
+                </>
+              ) : (
+                <>
+                  {(editing_doc.page_count || 0) > 0 ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={Server}
+                      onClick={() =>
+                        navigate_to(
+                          `/ocr-processing?doc_id=${editing_doc.document_id}&engine=unlimited_ocr`
+                        )
+                      }
+                    >
+                      Unlimited-OCR
+                    </Button>
+                  ) : null}
+                  <Button size="sm" variant="secondary" icon={Plus} onClick={handle_reset_form}>
+                    New Entry
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
 
-          {/* Inline validation summary banner */}
-          {Object.keys(field_errors).length > 0 ? (
-            <div
-              role="alert"
-              className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
-            >
-              <p className="flex items-center gap-2 font-semibold">
-                <AlertTriangle size={14} className="shrink-0 text-rose-600" />
-                Please fix {Object.keys(field_errors).length} required/invalid field(s) before saving:
-              </p>
-              <ul className="mt-1.5 list-disc space-y-0.5 pl-6 text-rose-700">
-                {Object.values(field_errors).slice(0, 6).map((msg, idx) => (
-                  <li key={`err_${idx}`}>{msg}</li>
-                ))}
-              </ul>
+          {/* Compact connected Step Progress Rail */}
+          <div className="border-b border-slate-100 px-5 py-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span className="font-semibold uppercase tracking-wide text-slate-600">
+                {active_tab_meta.title}
+              </span>
+              <span>
+                Step {Math.min(active_step_index + 1, active_tab_meta.steps.length)} of{" "}
+                {active_tab_meta.steps.length}:{" "}
+                <strong className="text-slate-700">
+                  {active_tab_meta.steps[active_step_index] || active_tab_meta.steps[0]}
+                </strong>
+              </span>
             </div>
-          ) : null}
+            <div className="mt-2.5 flex items-center gap-1.5">
+              {active_tab_meta.steps.map((step_text, step_idx) => {
+                const is_done = step_idx <= active_step_index;
+                return (
+                  <div
+                    key={step_text}
+                    title={`${step_idx + 1}. ${step_text}`}
+                    className={`h-1.5 flex-1 rounded-full transition ${
+                      is_done ? active_tab_meta.dot_class : "bg-slate-200"
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          </div>
 
-          {active_tab === "vehicle_entry" ? (
-            <VehicleEntryForm
-              form_data={form_data}
-              on_change={set_form_data}
-              errors={field_errors}
-              on_clear_error={clear_field_error}
-              on_refresh_gate_no={handle_refresh_gate_no}
-              pages={attached_pages}
-              on_pages_change={set_attached_pages}
-              on_attachment_error={(msg) => show_toast(msg, "error")}
-            />
-          ) : active_tab === "material_inwards" ? (
-            <MaterialInwardForm
-              form_data={form_data}
-              on_change={set_form_data}
-              errors={field_errors}
-              on_clear_error={clear_field_error}
-              pages={attached_pages}
-              on_pages_change={set_attached_pages}
-              on_attachment_error={(msg) => show_toast(msg, "error")}
-            />
-          ) : active_tab === "returnable_gate_pass" ? (
-            <ReturnableGatePassForm
-              form_data={form_data}
-              on_change={set_form_data}
-              errors={field_errors}
-              on_clear_error={clear_field_error}
-              pages={attached_pages}
-              on_pages_change={set_attached_pages}
-              on_attachment_error={(msg) => show_toast(msg, "error")}
-            />
-          ) : active_tab === "egg_purchasing" ? (
-            <EggInwardForm
-              form_data={form_data}
-              on_change={set_form_data}
-              errors={field_errors}
-              on_clear_error={clear_field_error}
-              pages={attached_pages}
-              on_pages_change={set_attached_pages}
-              on_attachment_error={(msg) => show_toast(msg, "error")}
-            />
-          ) : (
-            <div className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Category / Folder
-                  </label>
-                  <select
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                    value={form_data.target_category_key || "manual_entries"}
-                    onChange={(event) => {
-                      const next_key = event.target.value;
-                      set_form_data((prev) => ({
-                        ...prev,
-                        target_category_key: next_key,
-                        department_name: get_category_meta(next_key).default_department,
-                      }));
-                    }}
-                  >
-                    {DOCUMENT_CATEGORIES.map((category_item) => (
-                      <option key={category_item.category_key} value={category_item.category_key}>
-                        {category_item.category_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Reference number
-                  </label>
-                  <input
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                    value={form_data.reference_number || ""}
-                    onChange={(event) =>
-                      set_form_data((prev) => ({ ...prev, reference_number: event.target.value }))
-                    }
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Entry title (optional)
-                  </label>
-                  <input
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                    value={form_data.document_title || ""}
-                    onChange={(event) =>
-                      set_form_data((prev) => ({ ...prev, document_title: event.target.value }))
-                    }
-                    placeholder="e.g. Custom note"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">Status</label>
-                  <select
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                    value={form_data.status || "approved"}
-                    onChange={(event) =>
-                      set_form_data((prev) => ({ ...prev, status: event.target.value }))
-                    }
-                  >
-                    <option value="approved">Approved</option>
-                    <option value="pending_validation">Pending Validation</option>
-                    <option value="draft">Draft</option>
-                  </select>
-                </div>
+          <div className="p-5">
+            {/* Inline validation summary banner */}
+            {Object.keys(field_errors).length > 0 ? (
+              <div
+                role="alert"
+                className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+              >
+                <p className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle size={14} className="shrink-0 text-rose-600" />
+                  Please fix {Object.keys(field_errors).length} field(s) before saving:
+                </p>
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-6 text-rose-700">
+                  {Object.values(field_errors).slice(0, 6).map((msg, idx) => (
+                    <li key={`err_${idx}`}>{msg}</li>
+                  ))}
+                </ul>
               </div>
+            ) : null}
 
-              <div className="border-t border-slate-100 pt-4">
-                <div className="mb-2 flex items-center justify-between">
-                  <p className="text-xs font-semibold text-slate-700">Free-form Key / Value Fields</p>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={Plus}
-                    onClick={() =>
-                      set_form_data((prev) => ({
-                        ...prev,
-                        custom_rows: [...(prev.custom_rows || []), create_empty_custom_row()],
-                      }))
-                    }
-                  >
-                    Add Field
-                  </Button>
+            {active_tab === "vehicle_entry" ? (
+              <VehicleEntryForm
+                form_data={form_data}
+                on_change={set_form_data}
+                errors={field_errors}
+                on_clear_error={clear_field_error}
+                on_refresh_gate_no={handle_regenerate_id}
+                is_id_locked={is_id_locked || Boolean(editing_doc)}
+                is_generating_id={is_generating_id}
+                pages={attached_pages}
+                on_pages_change={set_attached_pages}
+                on_attachment_error={(msg) => show_toast(msg, "error")}
+                scan_context={scan_context}
+              />
+            ) : active_tab === "material_inwards" ? (
+              <MaterialInwardForm
+                form_data={form_data}
+                on_change={set_form_data}
+                errors={field_errors}
+                on_clear_error={clear_field_error}
+                is_id_locked={is_id_locked || Boolean(editing_doc)}
+                is_generating_id={is_generating_id}
+                vehicle_entries={vehicle_entries}
+                on_select_gate_entry={handle_select_gate_entry}
+                pages={attached_pages}
+                on_pages_change={set_attached_pages}
+                on_attachment_error={(msg) => show_toast(msg, "error")}
+                scan_context={scan_context}
+              />
+            ) : active_tab === "returnable_gate_pass" ? (
+              <ReturnableGatePassForm
+                form_data={form_data}
+                on_change={set_form_data}
+                errors={field_errors}
+                on_clear_error={clear_field_error}
+                is_id_locked={is_id_locked || Boolean(editing_doc)}
+                is_generating_id={is_generating_id}
+                vehicle_entries={vehicle_entries}
+                on_select_gate_entry={handle_select_gate_entry}
+                pages={attached_pages}
+                on_pages_change={set_attached_pages}
+                on_attachment_error={(msg) => show_toast(msg, "error")}
+                scan_context={scan_context}
+              />
+            ) : active_tab === "egg_purchasing" ? (
+              <EggInwardForm
+                form_data={form_data}
+                on_change={set_form_data}
+                errors={field_errors}
+                on_clear_error={clear_field_error}
+                is_id_locked={is_id_locked || Boolean(editing_doc)}
+                is_generating_id={is_generating_id}
+                vehicle_entries={vehicle_entries}
+                on_select_gate_entry={handle_select_gate_entry}
+                pages={attached_pages}
+                on_pages_change={set_attached_pages}
+                on_attachment_error={(msg) => show_toast(msg, "error")}
+                scan_context={scan_context}
+              />
+            ) : (
+              <div className="space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="custom-category"
+                      className="mb-1 block text-xs font-medium text-slate-600"
+                    >
+                      Category / Folder
+                    </label>
+                    <select
+                      id="custom-category"
+                      className={get_input_class(false)}
+                      value={form_data.target_category_key || "manual_entries"}
+                      onChange={(event) => {
+                        const next_key = event.target.value;
+                        set_form_data((prev) => ({
+                          ...prev,
+                          target_category_key: next_key,
+                          department_name: get_category_meta(next_key).default_department,
+                        }));
+                      }}
+                    >
+                      {DOCUMENT_CATEGORIES.map((category_item) => (
+                        <option key={category_item.category_key} value={category_item.category_key}>
+                          {category_item.category_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="custom-ref"
+                      className="mb-1 block text-xs font-medium text-slate-600"
+                    >
+                      Entry ID (Auto)
+                    </label>
+                    <input
+                      id="custom-ref"
+                      readOnly={is_id_locked || Boolean(editing_doc)}
+                      placeholder={is_generating_id ? "Generating..." : "MAN-0001"}
+                      className={get_input_class(
+                        false,
+                        `bg-slate-50 font-mono font-semibold text-slate-800 ${
+                          is_id_locked || editing_doc ? "cursor-not-allowed" : ""
+                        }`
+                      )}
+                      value={form_data.reference_number || ""}
+                      onChange={(event) =>
+                        set_form_data((prev) => ({
+                          ...prev,
+                          reference_number: event.target.value.toUpperCase(),
+                        }))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="custom-title"
+                      className="mb-1 block text-xs font-medium text-slate-600"
+                    >
+                      Entry title <span className="font-normal text-slate-400">(optional)</span>
+                    </label>
+                    <input
+                      id="custom-title"
+                      className={get_input_class(false)}
+                      value={form_data.document_title || ""}
+                      onChange={(event) =>
+                        set_form_data((prev) => ({ ...prev, document_title: event.target.value }))
+                      }
+                      placeholder="e.g. Custom note"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="custom-status"
+                      className="mb-1 block text-xs font-medium text-slate-600"
+                    >
+                      Status
+                    </label>
+                    <select
+                      id="custom-status"
+                      className={get_input_class(false)}
+                      value={form_data.status || "approved"}
+                      onChange={(event) =>
+                        set_form_data((prev) => ({ ...prev, status: event.target.value }))
+                      }
+                    >
+                      <option value="approved">Approved</option>
+                      <option value="pending_validation">Pending Validation</option>
+                      <option value="draft">Draft</option>
+                    </select>
+                  </div>
                 </div>
-                <div className="space-y-2.5">
-                  {(form_data.custom_rows || []).map((row_item, row_idx) => {
-                    const row_err = field_errors[`custom_rows.${row_idx}.field_key`];
-                    return (
-                      <div key={row_item.row_id}>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.4fr_auto]">
-                          <input
-                            data-field-key={`custom_rows.${row_idx}.field_key`}
-                            className={get_input_class(Boolean(row_err))}
-                            placeholder={`Field name ${row_idx + 1}`}
-                            value={row_item.field_key}
-                            onChange={(event) => {
-                              clear_field_error(`custom_rows.${row_idx}.field_key`);
-                              set_form_data((prev) => ({
-                                ...prev,
-                                custom_rows: (prev.custom_rows || []).map((item) =>
-                                  item.row_id === row_item.row_id
-                                    ? { ...item, field_key: event.target.value }
-                                    : item
-                                ),
-                              }));
-                            }}
-                          />
-                          <input
-                            className={get_input_class(false)}
-                            placeholder="Value"
-                            value={row_item.field_value}
-                            onChange={(event) =>
-                              set_form_data((prev) => ({
-                                ...prev,
-                                custom_rows: (prev.custom_rows || []).map((item) =>
-                                  item.row_id === row_item.row_id
-                                    ? { ...item, field_value: event.target.value }
-                                    : item
-                                ),
-                              }))
-                            }
-                          />
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            icon={Trash2}
-                            onClick={() => {
-                              clear_field_error("custom_rows.");
-                              set_form_data((prev) => {
-                                const next_rows = (prev.custom_rows || []).filter(
-                                  (item) => item.row_id !== row_item.row_id
-                                );
-                                return {
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+                  <div className="mb-3 flex items-center justify-between">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                      Free-form Key / Value Fields <span className="text-rose-500">*</span>
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon={Plus}
+                      onClick={() =>
+                        set_form_data((prev) => ({
+                          ...prev,
+                          custom_rows: [...(prev.custom_rows || []), create_empty_custom_row()],
+                        }))
+                      }
+                    >
+                      Add Field
+                    </Button>
+                  </div>
+                  <div className="space-y-2.5">
+                    {(form_data.custom_rows || []).map((row_item, row_idx) => {
+                      const row_err = field_errors[`custom_rows.${row_idx}.field_key`];
+                      return (
+                        <div key={row_item.row_id}>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1.4fr_auto]">
+                            <input
+                              data-field-key={`custom_rows.${row_idx}.field_key`}
+                              className={get_input_class(Boolean(row_err))}
+                              placeholder={`Field name ${row_idx + 1}`}
+                              value={row_item.field_key}
+                              onChange={(event) => {
+                                clear_field_error(`custom_rows.${row_idx}.field_key`);
+                                set_form_data((prev) => ({
                                   ...prev,
-                                  custom_rows: next_rows.length
-                                    ? next_rows
-                                    : [create_empty_custom_row()],
-                                };
-                              });
-                            }}
-                          >
-                            Remove
-                          </Button>
+                                  custom_rows: (prev.custom_rows || []).map((item) =>
+                                    item.row_id === row_item.row_id
+                                      ? { ...item, field_key: event.target.value }
+                                      : item
+                                  ),
+                                }));
+                              }}
+                            />
+                            <input
+                              className={get_input_class(false)}
+                              placeholder="Value"
+                              value={row_item.field_value}
+                              onChange={(event) =>
+                                set_form_data((prev) => ({
+                                  ...prev,
+                                  custom_rows: (prev.custom_rows || []).map((item) =>
+                                    item.row_id === row_item.row_id
+                                      ? { ...item, field_value: event.target.value }
+                                      : item
+                                  ),
+                                }))
+                              }
+                            />
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={Trash2}
+                              onClick={() => {
+                                clear_field_error("custom_rows.");
+                                set_form_data((prev) => {
+                                  const next_rows = (prev.custom_rows || []).filter(
+                                    (item) => item.row_id !== row_item.row_id
+                                  );
+                                  return {
+                                    ...prev,
+                                    custom_rows: next_rows.length
+                                      ? next_rows
+                                      : [create_empty_custom_row()],
+                                  };
+                                });
+                              }}
+                            >
+                              Remove
+                            </Button>
+                          </div>
+                          {row_err ? (
+                            <p className="mt-1 text-[11px] font-medium text-rose-600">{row_err}</p>
+                          ) : null}
                         </div>
-                        {row_err ? (
-                          <p className="mt-1 text-[11px] font-medium text-rose-600">{row_err}</p>
-                        ) : null}
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            </div>
-          )}
 
-          <div className="mt-6 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
-            <Button icon={Save} is_loading={is_saving} onClick={() => handle_save(false)}>
-              {editing_doc ? "Update Record" : "Save to D: Drive"}
-            </Button>
-            <Button variant="secondary" is_loading={is_saving} onClick={() => handle_save(true)}>
-              Save & New Entry
-            </Button>
-            <Button variant="ghost" onClick={handle_reset_form}>
-              Clear Form
-            </Button>
+                <AttachmentPicker
+                  label_text="Scan / upload supporting document (optional)"
+                  pages={attached_pages}
+                  on_change={set_attached_pages}
+                  on_error={(msg) => show_toast(msg, "error")}
+                  scan_context={scan_context}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Clean aligned Form Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-5 py-3.5">
+            <span className="text-xs text-slate-500">
+              <span className="text-rose-500">*</span> Required fields · Unique IDs auto-assigned on save
+            </span>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="ghost" onClick={handle_reset_form}>
+                Clear
+              </Button>
+              <Button
+                variant="secondary"
+                is_loading={is_saving}
+                is_disabled={is_generating_id}
+                onClick={() => handle_save(true)}
+              >
+                Save & New
+              </Button>
+              <Button
+                icon={Save}
+                is_loading={is_saving}
+                is_disabled={is_generating_id}
+                onClick={() => handle_save(false)}
+              >
+                {editing_doc ? "Update Entry" : "Save Entry"}
+              </Button>
+            </div>
           </div>
         </section>
 
-        {/* Right column — live records with 1-click workflow actions + JSON preview */}
+        {/* Right panel — searchable Recent Records + collapsible JSON preview */}
         <section className="min-w-0 space-y-5 xl:col-span-4">
-          {/* Active & Recent Records */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-800">
-                Recent {active_tab_meta.short_title} Records
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Recent {active_tab_meta.short_title}
               </h2>
               <button
                 type="button"
@@ -997,51 +1267,97 @@ export default function ManualEntry() {
               </button>
             </div>
 
+            <div className="relative mb-3">
+              <Search
+                size={14}
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="search"
+                value={recent_search}
+                onChange={(event) => set_recent_search(event.target.value)}
+                placeholder="Search ID, supplier, vehicle..."
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs outline-none focus:border-blue-500 focus:bg-white"
+              />
+            </div>
+
             {is_loading_records ? (
-              <p className="py-6 text-center text-xs text-slate-400">Loading records...</p>
-            ) : recent_records.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-6 text-center text-xs text-slate-500">
-                No records in this folder yet.
+              <p className="py-8 text-center text-xs text-slate-400">Loading records...</p>
+            ) : filtered_recent_records.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 px-3 py-8 text-center text-xs text-slate-500">
+                {recent_search.trim()
+                  ? "No matching records."
+                  : "No entries saved in this folder yet."}
               </p>
             ) : (
-              <div className="max-h-[430px] space-y-2.5 overflow-y-auto pr-1">
-                {recent_records.map((record_item) => (
+              <div className="max-h-[480px] space-y-2.5 overflow-y-auto pr-1">
+                {filtered_recent_records.map((record_item) => (
                   <div
                     key={record_item.document_id}
-                    className={`rounded-xl border p-3 text-xs ${
-                      record_item.return_alert === "overdue"
-                        ? "border-rose-300 bg-rose-50/50"
-                        : record_item.return_alert === "due_soon"
-                          ? "border-amber-300 bg-amber-50/50"
-                          : "border-slate-200 bg-slate-50/60"
+                    className={`rounded-xl border p-3 text-xs transition ${
+                      editing_doc?.document_id === record_item.document_id
+                        ? "border-blue-400 bg-blue-50/50"
+                        : record_item.return_alert === "overdue"
+                          ? "border-rose-300 bg-rose-50/50"
+                          : record_item.return_alert === "due_soon"
+                            ? "border-amber-300 bg-amber-50/50"
+                            : "border-slate-200 bg-slate-50/60 hover:bg-white"
                     }`}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <p className="font-mono font-semibold text-slate-900">
-                          {record_item.reference_number}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-mono font-bold text-slate-900">
+                            {record_item.reference_number}
+                          </p>
+                          {record_item.recognition_version === "unlimited_ocr" ||
+                          record_item.markdown_text ? (
+                            <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                              Unlimited-OCR
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 truncate text-slate-600">
+                          {record_item.document_title}
                         </p>
-                        <p className="mt-0.5 text-slate-600">{record_item.document_title}</p>
                         {record_item.return_alert === "overdue" ? (
                           <p className="mt-1 font-semibold text-rose-700">
-                            Overdue by {Math.abs(record_item.days_to_return || 0)} day(s)
-                            (Due: {record_item.workflow_data?.expected_return_date})
+                            Overdue {Math.abs(record_item.days_to_return || 0)}d (Due:{" "}
+                            {record_item.workflow_data?.expected_return_date})
                           </p>
                         ) : record_item.return_alert === "due_soon" ? (
                           <p className="mt-1 font-semibold text-amber-700">
-                            Due in {record_item.days_to_return} day(s)
-                            ({record_item.workflow_data?.expected_return_date})
+                            Due in {record_item.days_to_return}d (
+                            {record_item.workflow_data?.expected_return_date})
                           </p>
                         ) : null}
                       </div>
                       <StatusBadge status_key={record_item.processing_status} />
                     </div>
 
-                    {/* 1-click stage actions matching the reference image */}
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      <Button size="sm" variant="secondary" onClick={() => handle_load_record(record_item)}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handle_load_record(record_item)}
+                      >
                         Edit
                       </Button>
+
+                      {(record_item.page_count || 0) > 0 ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={Server}
+                          onClick={() =>
+                            navigate_to(
+                              `/ocr-processing?doc_id=${record_item.document_id}&engine=unlimited_ocr`
+                            )
+                          }
+                        >
+                          Unlimited-OCR
+                        </Button>
+                      ) : null}
 
                       {active_tab === "vehicle_entry" ? (
                         <>
@@ -1069,7 +1385,7 @@ export default function ManualEntry() {
                               handle_proceed_from_vehicle(record_item, "material_inwards")
                             }
                           >
-                            Material Inward
+                            Inward
                           </Button>
                           <Button
                             size="sm"
@@ -1079,7 +1395,7 @@ export default function ManualEntry() {
                               handle_proceed_from_vehicle(record_item, "returnable_gate_pass")
                             }
                           >
-                            Returnable Pass
+                            RGP
                           </Button>
                           <Button
                             size="sm"
@@ -1089,7 +1405,7 @@ export default function ManualEntry() {
                               handle_proceed_from_vehicle(record_item, "egg_purchasing")
                             }
                           >
-                            Egg Inward
+                            Egg
                           </Button>
                         </>
                       ) : null}
@@ -1148,7 +1464,7 @@ export default function ManualEntry() {
                                 )
                               }
                             >
-                              Record Outward
+                              Outward
                             </Button>
                           ) : null}
                           {["outward_recorded", "partial", "overdue"].includes(
@@ -1201,7 +1517,7 @@ export default function ManualEntry() {
                                 )
                               }
                             >
-                              Forward to Receiving
+                              Forward
                             </Button>
                           ) : null}
                           {record_item.processing_status === "pending_verification" ? (
@@ -1217,7 +1533,7 @@ export default function ManualEntry() {
                                 )
                               }
                             >
-                              Confirm Receiving
+                              Confirm
                             </Button>
                           ) : null}
                         </>
@@ -1243,7 +1559,7 @@ export default function ManualEntry() {
                             )
                           }
                         >
-                          Exit & Close
+                          Close
                         </Button>
                       ) : null}
                     </div>
@@ -1253,35 +1569,68 @@ export default function ManualEntry() {
             )}
           </div>
 
-          {/* Live JSON preview */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-800">JSON Preview (ocr.json)</h2>
-              <Button
-                size="sm"
-                variant="ghost"
-                icon={Copy}
-                onClick={async () => {
-                  const ok = await copy_text_to_clipboard(
-                    JSON.stringify(snapshot_data.ocr_json, null, 2)
-                  );
-                  show_toast(ok ? "JSON copied" : "Unable to copy JSON", ok ? "success" : "error");
-                }}
-              >
-                Copy
-              </Button>
+          {last_saved_doc?.storage_path ? (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800">
+              <p className="font-semibold">
+                Saved: <span className="font-mono">{last_saved_doc.reference_number}</span>
+              </p>
+              <p className="mt-1 break-all font-mono text-[11px]">{last_saved_doc.storage_path}</p>
+              {(last_saved_doc.page_count || 0) > 0 ? (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    icon={Server}
+                    onClick={() =>
+                      navigate_to(
+                        `/ocr-processing?doc_id=${last_saved_doc.document_id}&engine=unlimited_ocr`
+                      )
+                    }
+                  >
+                    Run Unlimited-OCR
+                  </Button>
+                </div>
+              ) : (
+                <p className="mt-2 text-[11px] text-emerald-700">
+                  Attach an image to run Unlimited-OCR on this entry.
+                </p>
+              )}
             </div>
-            <p className="mb-3 text-xs text-slate-500">
-              Saved inside the document folder alongside document.json and any attached images.
-            </p>
-            <pre className="max-h-[260px] overflow-auto rounded-xl bg-slate-900 p-3.5 font-mono text-xs leading-5 text-emerald-300">
-              {JSON.stringify(snapshot_data.ocr_json, null, 2)}
-            </pre>
+          ) : null}
 
-            {last_saved_doc?.storage_path ? (
-              <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
-                <p className="font-semibold">Last saved: {last_saved_doc.reference_number}</p>
-                <p className="mt-1 break-all font-mono text-[11px]">{last_saved_doc.storage_path}</p>
+          {/* Collapsible developer JSON preview — hidden by default for a cleaner entry screen */}
+          <div className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <button
+              type="button"
+              onClick={() => set_show_json_preview((prev) => !prev)}
+              className="flex w-full items-center justify-between px-5 py-3.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <span>Technical Preview (ocr.json)</span>
+              <span className="inline-flex items-center gap-1 text-slate-400">
+                {show_json_preview ? "Hide" : "Show"}
+                {show_json_preview ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </span>
+            </button>
+
+            {show_json_preview ? (
+              <div className="border-t border-slate-100 p-4">
+                <div className="mb-2 flex justify-end">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={Copy}
+                    onClick={async () => {
+                      const ok = await copy_text_to_clipboard(
+                        JSON.stringify(snapshot_data.ocr_json, null, 2)
+                      );
+                      show_toast(ok ? "JSON copied" : "Unable to copy JSON", ok ? "success" : "error");
+                    }}
+                  >
+                    Copy JSON
+                  </Button>
+                </div>
+                <pre className="max-h-[240px] overflow-auto rounded-xl bg-slate-900 p-3.5 font-mono text-xs leading-5 text-emerald-300">
+                  {JSON.stringify(snapshot_data.ocr_json, null, 2)}
+                </pre>
               </div>
             ) : null}
           </div>
