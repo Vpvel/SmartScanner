@@ -5,7 +5,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --maxsockets=5 --fetch-retries=5 --prefer-offline
 
 COPY . .
 RUN npm run build

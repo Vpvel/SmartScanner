@@ -41,6 +41,13 @@ import {
   set_storage_mode,
 } from "./sqliteStore.js";
 import {
+  handle_login,
+  handle_logout,
+  handle_session,
+  is_auth_required,
+  require_login,
+} from "./auth.js";
+import {
   build_daily_bill_report,
   get_mail_status,
   load_mail_env,
@@ -55,11 +62,25 @@ load_mail_env();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const bridge_port = Number(process.env.SCANNER_BRIDGE_PORT || 3920);
+const bridge_host = process.env.SCANNER_BRIDGE_HOST || "127.0.0.1";
+if (!is_auth_required && !["127.0.0.1", "localhost", "::1"].includes(bridge_host)) {
+  console.error("[auth] Set APP_LOGIN_FILE before listening beyond this computer");
+  process.exit(1);
+}
 const scripts_dir = path.join(__dirname, "scripts");
 const temp_dir = path.join(os.tmpdir(), "smartscanner-bridge");
 
 const app = express();
 app.use(cors());
+
+app.post("/auth/login", express.json({ limit: "10kb" }), handle_login);
+app.get("/auth/session", handle_session);
+app.post("/auth/logout", handle_logout);
+// Everything below needs a signed-in operator, except the container health probe
+app.use((request, response, next) =>
+  request.path === "/health" ? next() : require_login(request, response, next)
+);
+
 // Allow larger multi-page base64 scan payloads when saving to D: drive
 app.use(express.json({ limit: "50mb" }));
 
@@ -760,6 +781,6 @@ ensure_storage_structure()
     console.error("[SmartScanner Storage] failed to initialize folder", error_data.message);
   });
 
-app.listen(bridge_port, "127.0.0.1", () => {
-  console.log(`[SmartScanner Bridge] listening on http://127.0.0.1:${bridge_port}`);
+app.listen(bridge_port, bridge_host, () => {
+  console.log(`[SmartScanner Bridge] listening on http://${bridge_host}:${bridge_port}`);
 });

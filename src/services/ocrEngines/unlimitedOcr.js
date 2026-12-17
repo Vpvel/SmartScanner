@@ -6,12 +6,13 @@
  * extraction while retaining the original markdown_text.
  */
 import axios from "axios";
+import { watch_session } from "../authService";
 import { logError, logInfo } from "../../utils/common";
 import { prepare_fast_ocr_image } from "../../utils/imageHelpers";
 
 const scanner_bridge_url = import.meta.env.VITE_SCANNER_BRIDGE_URL || "http://localhost:3920";
 
-const bridge_client = axios.create({
+const bridge_client = watch_session(axios.create({
   baseURL: scanner_bridge_url,
   timeout: 185000,
   maxContentLength: Infinity,
@@ -19,7 +20,7 @@ const bridge_client = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
-});
+}));
 
 const emit_progress = (on_progress, stage_name, progress_percent) => {
   if (typeof on_progress === "function") {

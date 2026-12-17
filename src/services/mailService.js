@@ -4,16 +4,17 @@
  * bill counts excluding vehicle_entry, verify SMTP login, and send report emails.
  */
 import axios from "axios";
+import { watch_session } from "./authService";
 
 const scanner_bridge_url = import.meta.env.VITE_SCANNER_BRIDGE_URL || "http://localhost:3920";
 
-const mail_client = axios.create({
+const mail_client = watch_session(axios.create({
   baseURL: scanner_bridge_url,
   timeout: 30000,
   headers: {
     "Content-Type": "application/json",
   },
-});
+}));
 
 export const get_mail_status = async (report_date = "") => {
   const response_data = await mail_client.get("/mail/status", {

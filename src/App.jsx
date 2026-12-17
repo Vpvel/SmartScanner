@@ -19,8 +19,12 @@ import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
 
 function ProtectedAppLayout() {
-  const { is_authenticated } = useAppContext();
+  const { is_authenticated, is_checking_session } = useAppContext();
   const location_data = useLocation();
+
+  if (is_checking_session) {
+    return null;
+  }
 
   if (!is_authenticated) {
     return <Navigate to="/login" state={{ from: location_data }} replace />;

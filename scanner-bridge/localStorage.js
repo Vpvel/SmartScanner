@@ -10,8 +10,10 @@ import { spawn } from "child_process";
 import {
   SQLITE_DB_PATH,
   delete_sqlite_document,
+  get_app_setting,
   get_storage_mode,
   list_sqlite_documents,
+  set_app_setting,
   upsert_sqlite_document,
 } from "./sqliteStore.js";
 import {
@@ -492,6 +494,32 @@ const sync_ocr_json_file = async (doc_dir, document_record) => {
 };
 
 /**
+ * Run storage writes one at a time so two saves cannot claim the same number.
+ */
+let write_queue = Promise.resolve();
+const run_exclusive = (task) => {
+  const result = write_queue.then(task);
+  write_queue = result.catch(() => {});
+  return result;
+};
+
+const get_last_issued_number = (prefix) =>
+  Number(get_app_setting(`last_issued_${prefix}`, "0")) || 0;
+
+/**
+ * Remember the highest number used per prefix so deleted numbers are not reused.
+ */
+const remember_issued_reference = (reference_number) => {
+  const match_result = /^([A-Z0-9]{1,8})-(\d+)$/i.exec(String(reference_number || "").trim());
+  if (!match_result) return;
+  const prefix = match_result[1].toUpperCase();
+  const issued_number = Number(match_result[2]);
+  if (Number.isSafeInteger(issued_number) && issued_number > get_last_issued_number(prefix)) {
+    set_app_setting(`last_issued_${prefix}`, String(issued_number));
+  }
+};
+
+/**
  * Generate the next unique sequential reference number (e.g. SGE-0001, RGP-0001).
  */
 export const get_next_reference_number = async (prefix_raw = "SGE") => {
@@ -501,7 +529,7 @@ export const get_next_reference_number = async (prefix_raw = "SGE") => {
     .slice(0, 8) || "SGE";
   const entries = await read_all_document_entries();
   const pattern = new RegExp(`^${safe_prefix}-(\\d+)$`, "i");
-  let max_number = 0;
+  let max_number = get_last_issued_number(safe_prefix);
 
   for (const entry_item of entries) {
     const candidates = [
@@ -654,7 +682,10 @@ const CATEGORY_REF_PREFIX = {
 /**
  * Create a new document folder under the chosen category on D: drive.
  */
-export const save_document = async (document_payload = {}) => {
+export const save_document = (document_payload = {}) =>
+  run_exclusive(() => save_document_unlocked(document_payload));
+
+const save_document_unlocked = async (document_payload = {}) => {
   await ensure_storage_structure();
 
   const category_item = resolve_category(document_payload.category_key);
@@ -818,6 +849,9 @@ export const save_document = async (document_payload = {}) => {
   if (should_write_mysql) {
     await upsert_mysql_document(document_record);
   }
+  if (entry_source === "manual") {
+    remember_issued_reference(reference_number);
+  }
 
   const alert_meta = compute_return_alert(document_record);
   const hydrated_pages = await hydrate_pages(doc_dir, pages_meta);
@@ -833,7 +867,10 @@ export const save_document = async (document_payload = {}) => {
 /**
  * Update an existing document on D: drive (OCR results, edits, status, category move).
  */
-export const update_document = async (document_id, update_payload = {}) => {
+export const update_document = (document_id, update_payload = {}) =>
+  run_exclusive(() => update_document_unlocked(document_id, update_payload));
+
+const update_document_unlocked = async (document_id, update_payload = {}) => {
   const existing_entry = await find_document_entry(document_id);
   if (!existing_entry) {
     return null;
@@ -956,10 +993,16 @@ export const update_document = async (document_id, update_payload = {}) => {
 /**
  * Delete a document folder safely from D: drive.
  */
-export const delete_document = async (document_id) => {
+export const delete_document = (document_id) =>
+  run_exclusive(() => delete_document_unlocked(document_id));
+
+const delete_document_unlocked = async (document_id) => {
   const existing_entry = await find_document_entry(document_id);
   if (!existing_entry) {
     return false;
+  }
+  if (existing_entry.document.entry_source === "manual") {
+    remember_issued_reference(existing_entry.document.reference_number);
   }
   const safe_dir = ensure_inside_root(existing_entry.doc_dir);
   // Extra guard: never allow deleting STORAGE_ROOT itself or a top-level category dir
@@ -1172,6 +1215,9 @@ export const build_reports_from_disk = async () => {
  * Open the storage root, a category folder, or a document folder in Explorer.
  */
 export const open_storage_folder = async ({ category_key = "", document_id = "" } = {}) => {
+  if (process.platform !== "win32") {
+    throw new Error("Open folder is only available when the bridge runs on Windows");
+  }
   await ensure_storage_structure();
   let target_dir = STORAGE_ROOT;
 

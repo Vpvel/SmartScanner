@@ -35,3 +35,6 @@ scanner-bridge/.env.*
 # Local Docker secrets
 .env.docker
 docker/.env
+
+# App build settings for this machine (copy from .env.example)
+/.env

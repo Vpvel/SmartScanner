@@ -4,6 +4,7 @@
  * mock adapters so the UI still works during frontend-only development.
  */
 import axios from "axios";
+import { watch_session } from "./authService";
 import { api_client, should_use_mock_api } from "./api";
 import { mock_detect_scanners, mock_initiate_scan } from "./mock/mockAdapters";
 import { logInfo, logError } from "../utils/common";
@@ -12,12 +13,12 @@ import { logInfo, logError } from "../utils/common";
 const scanner_bridge_url = import.meta.env.VITE_SCANNER_BRIDGE_URL || "http://localhost:3920";
 
 // Bridge client — long timeout for flatbed LiDE 300 passes
-const bridge_client = axios.create({
+const bridge_client = watch_session(axios.create({
   baseURL: scanner_bridge_url,
   timeout: 180000,
   maxContentLength: Infinity,
   maxBodyLength: Infinity,
-});
+}));
 
 /**
  * Check bridge health / connection status.

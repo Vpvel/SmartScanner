@@ -29,7 +29,7 @@ export default function Login() {
     return <Navigate to={redirect_target} replace />;
   }
 
-  const handle_submit = (event) => {
+  const handle_submit = async (event) => {
     event.preventDefault();
     set_error_message("");
 
@@ -40,7 +40,7 @@ export default function Login() {
     }
 
     set_is_submitting(true);
-    const result = login(trimmed_user, password);
+    const result = await login(trimmed_user, password);
     set_is_submitting(false);
 
     if (!result.ok) {

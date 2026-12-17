@@ -3,14 +3,12 @@
  * Process: manage toast notifications and local session sign-in/out using
  * sessionStorage (no passwords or sensitive document payloads persisted).
  */
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { should_use_mock_api } from "../services/api";
+import { SESSION_EXPIRED_EVENT, get_session, sign_in, sign_out } from "../services/authService";
 import { logInfo } from "../utils/common";
 
 const AUTH_SESSION_KEY = "smartscanner_auth_session";
-
-// Local operator account (client-side only for this local workstation app)
-const LOCAL_ADMIN_USERNAME = "admin";
-const LOCAL_ADMIN_PASSWORD = "admin";
 
 const read_stored_session = () => {
   try {
@@ -28,6 +26,7 @@ const AppContext = createContext(null);
 
 export function AppProvider({ children }) {
   const [current_user, set_current_user] = useState(read_stored_session);
+  const [is_checking_session, set_is_checking_session] = useState(true);
   // Ephemeral toast queue (never stores document content)
   const [toast_list, set_toast_list] = useState([]);
 
@@ -48,48 +47,69 @@ export function AppProvider({ children }) {
     }, 3200);
   }, []);
 
-  /**
-   * Sign in the local operator account (admin / admin).
-   */
-  const login = useCallback((username_input, password_input) => {
-    const normalized_user = String(username_input || "").trim();
-    const raw_password = String(password_input || "");
-
-    if (
-      normalized_user === LOCAL_ADMIN_USERNAME &&
-      raw_password === LOCAL_ADMIN_PASSWORD
-    ) {
-      const session_user = {
-        username: "admin",
-        display_name: "Administrator",
-        role: "admin",
-        signed_in_at: new Date().toISOString(),
-      };
-      try {
+  const store_user = useCallback((session_user) => {
+    try {
+      if (session_user) {
         sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session_user));
-      } catch {
-        // Ignore storage restrictions; keep in memory for this session
+      } else {
+        sessionStorage.removeItem(AUTH_SESSION_KEY);
       }
-      set_current_user(session_user);
-      logInfo("Operator signed in", { username: session_user.username });
-      return { ok: true, user: session_user };
+    } catch {
+      // Ignore storage restrictions; keep in memory for this session
     }
-
-    return { ok: false, error_message: "Invalid username or password." };
+    set_current_user(session_user);
   }, []);
 
+  // The bridge decides who is signed in; the stored copy is only for display
+  useEffect(() => {
+    const handle_expired = () => store_user(null);
+    window.addEventListener(SESSION_EXPIRED_EVENT, handle_expired);
+    get_session()
+      .then((session) => {
+        if (session.auth_required) store_user(session.user);
+      })
+      .catch(() => {
+        if (!should_use_mock_api()) store_user(null);
+      })
+      .finally(() => set_is_checking_session(false));
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handle_expired);
+  }, [store_user]);
+
   /**
-   * Sign out and clear the local operator session.
+   * Sign in with the bridge, which checks the password.
+   */
+  const login = useCallback(
+    async (username, password) => {
+      try {
+        const { user } = await sign_in(username, password);
+        store_user(user);
+        logInfo("Operator signed in", { username: user.username });
+        return { ok: true, user };
+      } catch (error_data) {
+        // Offline demo with sample data only (no bridge, mock mode)
+        if (!error_data.response && should_use_mock_api() && username === "admin" && password === "admin") {
+          const demo_user = { username: "admin", display_name: "Administrator", role: "admin" };
+          store_user(demo_user);
+          return { ok: true, user: demo_user };
+        }
+        return {
+          ok: false,
+          error_message:
+            error_data.response?.data?.error_message || "Cannot reach the server. Try again.",
+        };
+      }
+    },
+    [store_user]
+  );
+
+  /**
+   * Sign out on the bridge and clear the local copy.
    */
   const logout = useCallback(() => {
-    try {
-      sessionStorage.removeItem(AUTH_SESSION_KEY);
-    } catch {
-      // Ignore storage errors
-    }
-    set_current_user(null);
+    sign_out().catch(() => {});
+    store_user(null);
     logInfo("Operator signed out");
-  }, []);
+  }, [store_user]);
 
   const user_role = current_user?.role || "guest";
 
@@ -97,13 +117,14 @@ export function AppProvider({ children }) {
     () => ({
       current_user,
       is_authenticated: Boolean(current_user),
+      is_checking_session,
       user_role,
       login,
       logout,
       show_toast,
       can_approve_documents: ["admin", "validator"].includes(user_role),
     }),
-    [current_user, user_role, login, logout, show_toast]
+    [current_user, is_checking_session, user_role, login, logout, show_toast]
   );
 
   return (

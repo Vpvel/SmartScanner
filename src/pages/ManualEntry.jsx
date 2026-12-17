@@ -193,7 +193,8 @@ const fetch_next_ref_safe = async (prefix) => {
     const res = await get_next_reference_number(prefix);
     return res.reference_number;
   } catch {
-    return `${prefix}-${Date.now().toString().slice(-4)}`;
+    // Never invent a number: leave it blank so the bridge assigns it on save
+    return "";
   }
 };
 
@@ -450,7 +451,10 @@ export default function ManualEntry() {
     set_is_generating_id(false);
     clear_field_error("gate_entry_no");
     clear_field_error("inward_no");
-    show_toast(`Auto-generated ${next_ref}`, "success");
+    show_toast(
+      next_ref ? `Auto-generated ${next_ref}` : "Could not get a number — check the bridge and retry",
+      next_ref ? "success" : "error"
+    );
   };
 
   const handle_change_pass_type = async (next_pass_type) => {
@@ -485,8 +489,8 @@ export default function ManualEntry() {
     set_is_generating_id(false);
     show_toast(
       next_pass_type === "non_returnable"
-        ? `Switched to Non-Returnable Gate Pass (${next_pass_no})`
-        : `Switched to Returnable Gate Pass (${next_pass_no})`,
+        ? `Switched to Non-Returnable Gate Pass (${next_pass_no || "number assigned on save"})`
+        : `Switched to Returnable Gate Pass (${next_pass_no || "number assigned on save"})`,
       "info"
     );
   };
@@ -494,8 +498,12 @@ export default function ManualEntry() {
   const handle_generate_gate_entry_no = async () => {
     set_is_generating_sge(true);
     const next_sge = await fetch_next_ref_safe("SGE");
-    set_form_data((prev) => ({ ...prev, gate_entry_no: next_sge }));
     set_is_generating_sge(false);
+    if (!next_sge) {
+      show_toast("Could not get a number — check the bridge and retry", "error");
+      return;
+    }
+    set_form_data((prev) => ({ ...prev, gate_entry_no: next_sge }));
     clear_field_error("gate_entry_no");
     show_toast(`Auto-generated Gate Entry No. ${next_sge}`, "success");
   };

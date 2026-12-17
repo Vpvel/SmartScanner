@@ -4,11 +4,12 @@
  * manual entries, and reports directly from D:\SKM OCR Smart Scanner.
  */
 import axios from "axios";
+import { watch_session } from "./authService";
 import { logError, logInfo } from "../utils/common";
 
 const scanner_bridge_url = import.meta.env.VITE_SCANNER_BRIDGE_URL || "http://localhost:3920";
 
-const storage_client = axios.create({
+const storage_client = watch_session(axios.create({
   baseURL: scanner_bridge_url,
   timeout: 60000,
   maxContentLength: Infinity,
@@ -16,7 +17,7 @@ const storage_client = axios.create({
   headers: {
     "Content-Type": "application/json",
   },
-});
+}));
 
 /**
  * Return true when an Axios failure means the local bridge itself is unreachable.
