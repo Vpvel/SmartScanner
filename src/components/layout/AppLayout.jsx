@@ -11,6 +11,7 @@ import Header from "./Header";
 const page_title_map = {
   "/": "Dashboard",
   "/new-scan": "New Scan",
+  "/ocr-camera-capture": "OCR Camera Capture",
   "/batch-scanning": "Batch Scanning",
   "/ocr-processing": "OCR Processing",
   "/ocr-review": "OCR Review",

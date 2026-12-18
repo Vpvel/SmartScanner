@@ -7,12 +7,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import { logInfo } from "../utils/common";
 import { get_firebase_analytics } from "../services/firebaseClient";
 import { subscribe_foreground_fcm } from "../services/fcmService";
+import { authenticate_user } from "../services/userService";
 
 const AUTH_SESSION_KEY = "smartscanner_auth_session";
-
-// Local operator account (client-side only for this local workstation app)
-const LOCAL_ADMIN_USERNAME = "admin";
-const LOCAL_ADMIN_PASSWORD = "admin";
 
 const read_stored_session = () => {
   try {
@@ -75,33 +72,34 @@ export function AppProvider({ children }) {
   }, [show_toast]);
 
   /**
-   * Sign in the local operator account (admin / admin).
+   * Sign in as Administrator or Gate Security user (SQLite, Firestore, or local cache).
    */
-  const login = useCallback((username_input, password_input) => {
-    const normalized_user = String(username_input || "").trim();
-    const raw_password = String(password_input || "");
-
-    if (
-      normalized_user === LOCAL_ADMIN_USERNAME &&
-      raw_password === LOCAL_ADMIN_PASSWORD
-    ) {
-      const session_user = {
-        username: "admin",
-        display_name: "Administrator",
-        role: "admin",
-        signed_in_at: new Date().toISOString(),
-      };
-      try {
-        sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session_user));
-      } catch {
-        // Ignore storage restrictions; keep in memory for this session
-      }
-      set_current_user(session_user);
-      logInfo("Operator signed in", { username: session_user.username });
-      return { ok: true, user: session_user };
+  const login = useCallback(async (username_input, password_input) => {
+    const auth_res = await authenticate_user(username_input, password_input);
+    if (!auth_res.ok || !auth_res.user) {
+      return { ok: false, error_message: auth_res.error_message || "Invalid username or password." };
     }
 
-    return { ok: false, error_message: "Invalid username or password." };
+    const session_user = {
+      user_id: auth_res.user.user_id,
+      username: auth_res.user.username,
+      display_name: auth_res.user.display_name || auth_res.user.username,
+      role: auth_res.user.role || "gate_security",
+      auth_source: auth_res.source || "local",
+      signed_in_at: new Date().toISOString(),
+    };
+    try {
+      sessionStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(session_user));
+    } catch {
+      // Ignore storage restrictions; keep in memory for this session
+    }
+    set_current_user(session_user);
+    logInfo("Operator signed in", {
+      username: session_user.username,
+      role: session_user.role,
+      source: session_user.auth_source,
+    });
+    return { ok: true, user: session_user };
   }, []);
 
   /**
@@ -127,6 +125,8 @@ export function AppProvider({ children }) {
       login,
       logout,
       show_toast,
+      is_admin: user_role === "admin",
+      is_gate_security: user_role === "gate_security",
       can_approve_documents: ["admin", "validator"].includes(user_role),
     }),
     [current_user, user_role, login, logout, show_toast]

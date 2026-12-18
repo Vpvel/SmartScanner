@@ -38,6 +38,7 @@ export default function ReturnableGatePassForm({
   on_pages_change,
   on_attachment_error,
   scan_context = null,
+  hide_attachments = false,
 }) {
   const is_non_returnable = form_data.pass_type === "non_returnable";
   const items = Array.isArray(form_data.materials) && form_data.materials.length > 0
@@ -550,13 +551,15 @@ export default function ReturnableGatePassForm({
         </div>
       </div>
 
-      <AttachmentPicker
-        label_text="Attach gate pass / item photo (optional)"
-        pages={pages}
-        on_change={on_pages_change}
-        on_error={on_attachment_error}
-        scan_context={scan_context}
-      />
+      {!hide_attachments ? (
+        <AttachmentPicker
+          label_text="Attach gate pass / item photo (optional)"
+          pages={pages}
+          on_change={on_pages_change}
+          on_error={on_attachment_error}
+          scan_context={scan_context}
+        />
+      ) : null}
     </div>
   );
 }

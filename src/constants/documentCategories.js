@@ -43,6 +43,13 @@ export const DOCUMENT_CATEGORIES = [
     default_department: "Dispatch / Outward",
   },
   {
+    category_key: "eway_bill",
+    category_name: "E-Way Bills",
+    folder_name: "E-Way Bills",
+    description_text: "GST E-Way Bills, transporter slips, HSN & consignment details",
+    default_department: "Accounts / Logistics",
+  },
+  {
     category_key: "manual_entries",
     category_name: "Manual Entries",
     folder_name: "Manual Entries",

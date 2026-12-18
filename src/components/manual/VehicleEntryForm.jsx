@@ -24,6 +24,7 @@ export default function VehicleEntryForm({
   on_pages_change,
   on_attachment_error,
   scan_context = null,
+  hide_attachments = false,
 }) {
   const set_field = (field_key, field_value) => {
     on_change({ ...form_data, [field_key]: field_value });
@@ -232,13 +233,15 @@ export default function VehicleEntryForm({
         </div>
       </div>
 
-      <AttachmentPicker
-        label_text="Capture / upload vehicle photo & documents (optional)"
-        pages={pages}
-        on_change={on_pages_change}
-        on_error={on_attachment_error}
-        scan_context={scan_context}
-      />
+      {!hide_attachments ? (
+        <AttachmentPicker
+          label_text="Capture / upload vehicle photo & documents (optional)"
+          pages={pages}
+          on_change={on_pages_change}
+          on_error={on_attachment_error}
+          scan_context={scan_context}
+        />
+      ) : null}
     </div>
   );
 }

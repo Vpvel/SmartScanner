@@ -314,6 +314,83 @@ export const process_cropped_region_ocr = async (cropped_image_url, on_progress)
 };
 
 /**
+ * Run OCR directly on captured image URL(s) using any available engine
+ * ("tesseract" | "v2" | "smoldocling" | "unlimited_ocr") without requiring pre-save.
+ */
+export const run_ocr_on_image_url = async (
+  image_url_or_list,
+  on_progress,
+  options = {}
+) => {
+  const engine_name = String(options.engine_name || "tesseract").toLowerCase();
+  const page_urls = (Array.isArray(image_url_or_list) ? image_url_or_list : [image_url_or_list]).filter(
+    Boolean
+  );
+  const first_page_url = page_urls[0];
+  if (!first_page_url) {
+    throw new Error("No captured image provided for OCR");
+  }
+
+  emit_progress(on_progress, "Receive image", 8);
+  let recognition_result;
+
+  if (engine_name === "unlimited_ocr") {
+    emit_progress(on_progress, "Unlimited-OCR (baidu/Unlimited-OCR)", 14);
+    const { run_unlimited_ocr } = await import("./ocrEngines/unlimitedOcr");
+    recognition_result = await run_unlimited_ocr(page_urls, on_progress, {
+      progress_start: 18,
+      progress_end: 90,
+      max_width: 1600,
+    });
+  } else if (engine_name === "smoldocling") {
+    emit_progress(on_progress, "SmolDocling-256M-preview", 15);
+    const { run_smol_docling_ocr } = await import("./ocrEngines/smolDoclingOcr");
+    recognition_result = await run_smol_docling_ocr(first_page_url, on_progress, {
+      progress_start: 20,
+      progress_end: 90,
+      max_width: 1280,
+    });
+  } else if (engine_name === "v2") {
+    emit_progress(on_progress, "Text Recognition v2 (PP-OCRv6)", 18);
+    const { run_paddle_ocr_v2 } = await import("./ocrEngines/paddleOcrV2");
+    recognition_result = await run_paddle_ocr_v2(first_page_url, on_progress, {
+      progress_start: 22,
+      progress_end: 90,
+      max_width: 1400,
+    });
+  } else {
+    recognition_result = await run_tesseract_fast(first_page_url, on_progress, {
+      progress_start: 20,
+      progress_end: 90,
+      max_width: 1400,
+    });
+  }
+
+  emit_progress(on_progress, "Build JSON & extract fields", 94);
+  const json_build = build_ocr_json_from_text(recognition_result.ocr_text, {
+    fallback_title: options.fallback_title || "",
+  });
+  const table_build = build_ocr_table_from_text(recognition_result.ocr_text);
+  emit_progress(on_progress, "Text Recognition complete", 100);
+
+  return {
+    ocr_text: recognition_result.ocr_text || "",
+    confidence: recognition_result.confidence || 0,
+    engine: recognition_result.engine || engine_name,
+    engine_version: recognition_result.engine_version || "",
+    recognition_version: recognition_result.recognition_version || engine_name,
+    json_data: json_build.json_data,
+    field_confidence: json_build.field_confidence,
+    field_labels: json_build.field_labels,
+    table_rows: table_build.table_rows,
+    table_json: table_build.table_json,
+    detected_title: json_build.detected_title || "",
+    doctags_text: recognition_result.doctags_text || "",
+    markdown_text: recognition_result.markdown_text || "",
+  };
+};
+
+/**
  * Start OCR for a saved document.
  * @param {string} document_id
  * @param {function} [on_progress]

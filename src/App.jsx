@@ -9,6 +9,7 @@ import AppLayout from "./components/layout/AppLayout";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import NewScan from "./pages/NewScan";
+import OcrCameraCapture from "./pages/OcrCameraCapture";
 import BatchScanning from "./pages/BatchScanning";
 import OcrProcessing from "./pages/OcrProcessing";
 import OcrReview from "./pages/OcrReview";
@@ -38,6 +39,7 @@ export default function App() {
           <Route element={<ProtectedAppLayout />}>
             <Route index element={<Dashboard />} />
             <Route path="new-scan" element={<NewScan />} />
+            <Route path="ocr-camera-capture" element={<OcrCameraCapture />} />
             <Route path="batch-scanning" element={<BatchScanning />} />
             <Route path="ocr-processing" element={<OcrProcessing />} />
             <Route path="ocr-review/:document_id" element={<OcrReview />} />

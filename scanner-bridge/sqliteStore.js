@@ -4,6 +4,7 @@
  * parameterized prepared statements, normalized material_items rows,
  * persistent storage_mode setting ("both" | "sqlite" | "folder"), and backup.
  */
+import crypto from "crypto";
 import fs from "fs";
 import fsp from "fs/promises";
 import path from "path";
@@ -107,6 +108,21 @@ const get_db = () => {
     );
 
     CREATE INDEX IF NOT EXISTS idx_mail_logs_sent_at ON mail_logs(sent_at DESC);
+
+    CREATE TABLE IF NOT EXISTS users (
+      user_id TEXT PRIMARY KEY,
+      username TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'gate_security',
+      password_salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT DEFAULT 'admin',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
   `);
 
   // Seed default mode as "both" so D: folders and SQLite stay in sync
@@ -117,6 +133,21 @@ const get_db = () => {
     db.prepare(
       "INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)"
     ).run("storage_mode", "both", new Date().toISOString());
+  }
+
+  // Seed default administrator account if users table is empty
+  const user_count_row = db.prepare("SELECT COUNT(*) AS count_val FROM users").get();
+  if (Number(user_count_row?.count_val || 0) === 0) {
+    const salt = crypto.randomBytes(16).toString("hex");
+    const hash = crypto
+      .createHash("sha256")
+      .update(`${salt}:admin`, "utf8")
+      .digest("hex");
+    const now_iso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO users (user_id, username, display_name, role, password_salt, password_hash, is_active, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+    ).run("usr_admin_default", "admin", "Administrator", "admin", salt, hash, "system", now_iso, now_iso);
   }
 
   db_instance = db;
@@ -465,4 +496,200 @@ export const list_mail_logs = (limit_count = 20) => {
       error_message: row.error_message || "",
       sent_at: row.sent_at,
     }));
+};
+
+const VALID_USER_ROLES = new Set(["admin", "gate_security"]);
+
+const hash_user_password = (password_text, provided_salt = "") => {
+  const salt = provided_salt || crypto.randomBytes(16).toString("hex");
+  const hash = crypto
+    .createHash("sha256")
+    .update(`${salt}:${String(password_text)}`, "utf8")
+    .digest("hex");
+  return { salt, hash };
+};
+
+const verify_user_password = (password_text, salt, expected_hash) => {
+  const computed = hash_user_password(password_text, salt).hash;
+  const a = Buffer.from(computed, "hex");
+  const b = Buffer.from(String(expected_hash || ""), "hex");
+  if (a.length !== b.length || a.length === 0) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+};
+
+const sanitize_user_row = (row) => ({
+  user_id: row.user_id,
+  username: row.username,
+  display_name: row.display_name,
+  role: row.role,
+  is_active: Boolean(row.is_active),
+  created_by: row.created_by || "admin",
+  created_at: row.created_at,
+  updated_at: row.updated_at,
+});
+
+/**
+ * List all local Admin & Gate Security user accounts (without password hashes).
+ */
+export const list_sqlite_users = () => {
+  const db = get_db();
+  return db
+    .prepare("SELECT * FROM users ORDER BY created_at ASC")
+    .all()
+    .map(sanitize_user_row);
+};
+
+/**
+ * Create a new Admin or Gate Security user account in SQLite.
+ */
+export const create_sqlite_user = ({
+  username,
+  display_name = "",
+  role = "gate_security",
+  password = "",
+  password_salt = "",
+  password_hash = "",
+  created_by = "admin",
+}) => {
+  const db = get_db();
+  const clean_username = String(username || "").trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,40}$/.test(clean_username)) {
+    throw new Error("Username must be 3-40 characters (letters, numbers, ., _, -).");
+  }
+  const clean_role = VALID_USER_ROLES.has(role) ? role : "gate_security";
+  const clean_display = String(display_name || "").trim() || clean_username;
+
+  const existing = db
+    .prepare("SELECT user_id FROM users WHERE LOWER(username) = ?")
+    .get(clean_username);
+  if (existing) {
+    throw new Error(`Username "${clean_username}" already exists.`);
+  }
+
+  let salt = password_salt;
+  let hash = password_hash;
+  if (!salt || !hash) {
+    if (String(password || "").length < 4) {
+      throw new Error("Password must be at least 4 characters.");
+    }
+    const generated = hash_user_password(password);
+    salt = generated.salt;
+    hash = generated.hash;
+  }
+
+  const user_id = `usr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+  const now_iso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO users (user_id, username, display_name, role, password_salt, password_hash, is_active, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+  ).run(user_id, clean_username, clean_display, clean_role, salt, hash, created_by, now_iso, now_iso);
+
+  const created = db.prepare("SELECT * FROM users WHERE user_id = ?").get(user_id);
+  return {
+    user: sanitize_user_row(created),
+    auth_material: { password_salt: salt, password_hash: hash },
+  };
+};
+
+/**
+ * Update a user's password, display name, role, or active status.
+ */
+export const update_sqlite_user = (user_id, updates = {}) => {
+  const db = get_db();
+  const existing = db.prepare("SELECT * FROM users WHERE user_id = ?").get(user_id);
+  if (!existing) {
+    return null;
+  }
+
+  const next_display =
+    updates.display_name !== undefined
+      ? String(updates.display_name || "").trim() || existing.display_name
+      : existing.display_name;
+  const next_role =
+    updates.role && VALID_USER_ROLES.has(updates.role) ? updates.role : existing.role;
+  const next_active =
+    updates.is_active !== undefined ? (updates.is_active ? 1 : 0) : existing.is_active;
+
+  // Prevent disabling or demoting the last active admin
+  if ((existing.role === "admin" && existing.is_active) && (next_role !== "admin" || !next_active)) {
+    const active_admins = db
+      .prepare("SELECT COUNT(*) AS count_val FROM users WHERE role = 'admin' AND is_active = 1")
+      .get();
+    if (Number(active_admins?.count_val || 0) <= 1) {
+      throw new Error("Cannot disable or demote the last active Administrator.");
+    }
+  }
+
+  let next_salt = existing.password_salt;
+  let next_hash = existing.password_hash;
+  if (updates.password_salt && updates.password_hash) {
+    next_salt = updates.password_salt;
+    next_hash = updates.password_hash;
+  } else if (updates.password !== undefined && String(updates.password) !== "") {
+    if (String(updates.password).length < 4) {
+      throw new Error("Password must be at least 4 characters.");
+    }
+    const hashed = hash_user_password(updates.password);
+    next_salt = hashed.salt;
+    next_hash = hashed.hash;
+  }
+
+  const now_iso = new Date().toISOString();
+  db.prepare(
+    `UPDATE users SET display_name = ?, role = ?, is_active = ?, password_salt = ?, password_hash = ?, updated_at = ?
+     WHERE user_id = ?`
+  ).run(next_display, next_role, next_active, next_salt, next_hash, now_iso, user_id);
+
+  const updated = db.prepare("SELECT * FROM users WHERE user_id = ?").get(user_id);
+  return {
+    user: sanitize_user_row(updated),
+    auth_material: { password_salt: next_salt, password_hash: next_hash },
+  };
+};
+
+/**
+ * Delete a user account (never deletes the last active Administrator).
+ */
+export const delete_sqlite_user = (user_id) => {
+  const db = get_db();
+  const existing = db.prepare("SELECT * FROM users WHERE user_id = ?").get(user_id);
+  if (!existing) {
+    return false;
+  }
+  if (existing.role === "admin" && existing.is_active) {
+    const active_admins = db
+      .prepare("SELECT COUNT(*) AS count_val FROM users WHERE role = 'admin' AND is_active = 1")
+      .get();
+    if (Number(active_admins?.count_val || 0) <= 1) {
+      throw new Error("Cannot delete the last active Administrator.");
+    }
+  }
+  db.prepare("DELETE FROM users WHERE user_id = ?").run(user_id);
+  return true;
+};
+
+/**
+ * Authenticate username + password against local SQLite users.
+ */
+export const authenticate_sqlite_user = (username, password) => {
+  const db = get_db();
+  const clean_username = String(username || "").trim().toLowerCase();
+  if (!clean_username || !password) {
+    return { ok: false, error_message: "Enter both username and password." };
+  }
+  const row = db
+    .prepare("SELECT * FROM users WHERE LOWER(username) = ?")
+    .get(clean_username);
+  if (!row) {
+    return { ok: false, error_message: "Invalid username or password.", not_found: true };
+  }
+  if (!row.is_active) {
+    return { ok: false, error_message: "This account has been disabled by an Administrator." };
+  }
+  if (!verify_user_password(password, row.password_salt, row.password_hash)) {
+    return { ok: false, error_message: "Invalid username or password." };
+  }
+  return { ok: true, user: sanitize_user_row(row) };
 };

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
+import UserManagementCard from "../components/settings/UserManagementCard";
 import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
 import {
   get_local_storage_info,
@@ -1225,6 +1226,9 @@ export default function Settings() {
             </div>
           ) : null}
         </section>
+
+        {/* Admin & Gate Security User Creation + Password + FCM Sync */}
+        <UserManagementCard />
 
         {/* Firebase Cloud Firestore, Storage & FCM Push Notifications */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">

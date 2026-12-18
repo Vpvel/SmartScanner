@@ -53,6 +53,11 @@ export const STORAGE_CATEGORIES = [
     folder_name: "Material Outwards - Non-Returnable",
   },
   {
+    category_key: "eway_bill",
+    category_name: "E-Way Bills",
+    folder_name: "E-Way Bills",
+  },
+  {
     category_key: "manual_entries",
     category_name: "Manual Entries",
     folder_name: "Manual Entries",
@@ -761,6 +766,7 @@ const CATEGORY_REF_PREFIX = {
   returnable_gate_pass: "RGP",
   egg_purchasing: "EGI",
   material_outwards_non_returnable: "NRGP",
+  eway_bill: "EWB",
   manual_entries: "MAN",
 };
 

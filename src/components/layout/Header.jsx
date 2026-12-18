@@ -61,7 +61,10 @@ export default function Header({ on_menu_click, page_title = "Dashboard" }) {
               {current_user?.display_name || "Administrator"}
             </p>
             <p className="text-[11px] capitalize text-slate-500">
-              Role: {current_user?.role || "admin"}
+              Role:{" "}
+              {current_user?.role === "gate_security"
+                ? "Gate Security"
+                : current_user?.role || "admin"}
             </p>
           </div>
         </div>

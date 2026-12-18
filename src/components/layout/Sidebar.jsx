@@ -4,6 +4,7 @@
  */
 import { NavLink } from "react-router-dom";
 import {
+  Camera,
   LayoutDashboard,
   ScanLine,
   Layers,
@@ -20,6 +21,7 @@ import {
 const navigation_items = [
   { path_url: "/", label_text: "Dashboard", icon: LayoutDashboard },
   { path_url: "/new-scan", label_text: "New Scan", icon: ScanLine },
+  { path_url: "/ocr-camera-capture", label_text: "OCR Camera Capture", icon: Camera },
   { path_url: "/batch-scanning", label_text: "Batch Scanning", icon: Layers },
   { path_url: "/ocr-processing", label_text: "OCR Processing", icon: FileSearch },
   { path_url: "/document-library", label_text: "Document Library", icon: Library },

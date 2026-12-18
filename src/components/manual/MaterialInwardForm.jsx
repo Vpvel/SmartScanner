@@ -37,6 +37,7 @@ export default function MaterialInwardForm({
   on_pages_change,
   on_attachment_error,
   scan_context = null,
+  hide_attachments = false,
 }) {
   const items = Array.isArray(form_data.materials) && form_data.materials.length > 0
     ? form_data.materials
@@ -569,13 +570,15 @@ export default function MaterialInwardForm({
         </div>
       </div>
 
-      <AttachmentPicker
-        label_text="Upload DC / Invoice copy (optional)"
-        pages={pages}
-        on_change={on_pages_change}
-        on_error={on_attachment_error}
-        scan_context={scan_context}
-      />
+      {!hide_attachments ? (
+        <AttachmentPicker
+          label_text="Upload DC / Invoice copy (optional)"
+          pages={pages}
+          on_change={on_pages_change}
+          on_error={on_attachment_error}
+          scan_context={scan_context}
+        />
+      ) : null}
     </div>
   );
 }
