@@ -9,6 +9,7 @@ import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   CheckCircle2,
+  Cloud,
   Egg,
   FilePenLine,
   FolderOpen,
@@ -27,8 +28,46 @@ import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCa
 import { search_documents } from "../services/documentService";
 import { get_dashboard_data } from "../services/reportService";
 import { open_local_folder } from "../services/localStorageService";
+import {
+  compute_dashboard_metrics,
+  is_firebase_sync_enabled,
+  list_firestore_documents,
+  subscribe_firestore_documents,
+  sync_all_documents_to_firestore,
+  sync_dashboard_summary_to_firestore,
+} from "../services/firebaseCloudService";
 import { useAppContext } from "../context/AppContext";
 import { logError } from "../utils/common";
+
+/**
+ * Merge local D-drive/mock records with Cloud Firestore records by document_id,
+ * preferring whichever copy was updated most recently.
+ */
+const merge_local_and_cloud_docs = (local_docs = [], cloud_docs = []) => {
+  const by_id = new Map();
+  [...cloud_docs, ...local_docs].forEach((doc_item) => {
+    if (!doc_item?.document_id) return;
+    const prev = by_id.get(doc_item.document_id);
+    if (!prev) {
+      by_id.set(doc_item.document_id, doc_item);
+      return;
+    }
+    const prev_time = new Date(prev.updated_at || prev.scan_date || 0).getTime();
+    const next_time = new Date(doc_item.updated_at || doc_item.scan_date || 0).getTime();
+    if (next_time >= prev_time) {
+      by_id.set(doc_item.document_id, {
+        ...prev,
+        ...doc_item,
+        page_count: Math.max(Number(prev.page_count || 0), Number(doc_item.page_count || 0)),
+      });
+    }
+  });
+  return Array.from(by_id.values()).sort((a, b) => {
+    const t_a = new Date(a.scan_date || a.updated_at || 0).getTime();
+    const t_b = new Date(b.scan_date || b.updated_at || 0).getTime();
+    return t_b - t_a;
+  });
+};
 
 /**
  * Build a short 1-line material/entry label without exposing full record details.
@@ -84,19 +123,40 @@ export default function Dashboard() {
   const [selected_category, set_selected_category] = useState("");
   const [view_mode, set_view_mode] = useState("pending_scan");
   const [search_text, set_search_text] = useState("");
+  const [is_cloud_syncing, set_is_cloud_syncing] = useState(false);
+  const [cloud_summary, set_cloud_summary] = useState(null);
+  const firebase_enabled = is_firebase_sync_enabled();
+
+  const apply_loaded_entries = (merged_docs, report_res = null) => {
+    set_entry_list(merged_docs);
+    const live_metrics = compute_dashboard_metrics(merged_docs);
+    set_overdue_count(report_res?.overdue_returns_count ?? live_metrics.overdue_returns_count);
+    set_due_soon_count(report_res?.due_soon_returns_count ?? live_metrics.due_soon_returns_count);
+    if (report_res?.return_alerts) {
+      set_return_alerts(report_res.return_alerts);
+    }
+    return live_metrics;
+  };
 
   const load_entries = async () => {
     set_is_loading(true);
     try {
-      const [docs_res, report_res] = await Promise.all([
+      const [docs_res, report_res, cloud_docs] = await Promise.all([
         search_documents({}),
         get_dashboard_data().catch(() => null),
+        firebase_enabled ? list_firestore_documents().catch(() => []) : Promise.resolve([]),
       ]);
-      set_entry_list(docs_res.documents || []);
+      const merged_docs = merge_local_and_cloud_docs(docs_res.documents || [], cloud_docs);
+      apply_loaded_entries(merged_docs, report_res);
       set_storage_root(docs_res.storage_root || report_res?.storage_root || LOCAL_STORAGE_ROOT);
-      set_return_alerts(report_res?.return_alerts || []);
-      set_overdue_count(report_res?.overdue_returns_count || 0);
-      set_due_soon_count(report_res?.due_soon_returns_count || 0);
+
+      if (firebase_enabled && merged_docs.length > 0) {
+        sync_dashboard_summary_to_firestore(merged_docs)
+          .then((saved_summary) => {
+            if (saved_summary) set_cloud_summary(saved_summary);
+          })
+          .catch(() => {});
+      }
     } catch (error_data) {
       logError("Failed to load dashboard entries", { error_message: error_data.message });
       show_toast("Failed to load entries to scan", "error");
@@ -105,20 +165,52 @@ export default function Dashboard() {
     }
   };
 
+  const handle_sync_dashboard_to_firebase = async () => {
+    if (!firebase_enabled) {
+      show_toast("Enable Firebase sync in Settings first", "info");
+      return;
+    }
+    set_is_cloud_syncing(true);
+    try {
+      const res = await sync_all_documents_to_firestore(entry_list);
+      if (res.dashboard_summary) {
+        set_cloud_summary(res.dashboard_summary);
+      }
+      show_toast(
+        `Saved ${res.synced_count} entries & Dashboard counts to Firebase`,
+        res.failed_count > 0 ? "info" : "success"
+      );
+    } catch (error_data) {
+      show_toast(error_data?.message || "Firebase sync failed", "error");
+    } finally {
+      set_is_cloud_syncing(false);
+    }
+  };
+
   useEffect(() => {
     let is_cancelled = false;
+    let local_docs_cache = [];
+
     const init = async () => {
       try {
-        const [docs_res, report_res] = await Promise.all([
+        const [docs_res, report_res, cloud_docs] = await Promise.all([
           search_documents({}),
           get_dashboard_data().catch(() => null),
+          firebase_enabled ? list_firestore_documents().catch(() => []) : Promise.resolve([]),
         ]);
         if (is_cancelled) return;
-        set_entry_list(docs_res.documents || []);
+        local_docs_cache = docs_res.documents || [];
+        const merged_docs = merge_local_and_cloud_docs(local_docs_cache, cloud_docs);
+        apply_loaded_entries(merged_docs, report_res);
         set_storage_root(docs_res.storage_root || report_res?.storage_root || LOCAL_STORAGE_ROOT);
-        set_return_alerts(report_res?.return_alerts || []);
-        set_overdue_count(report_res?.overdue_returns_count || 0);
-        set_due_soon_count(report_res?.due_soon_returns_count || 0);
+
+        if (firebase_enabled && merged_docs.length > 0) {
+          sync_dashboard_summary_to_firestore(merged_docs)
+            .then((saved_summary) => {
+              if (!is_cancelled && saved_summary) set_cloud_summary(saved_summary);
+            })
+            .catch(() => {});
+        }
       } catch (error_data) {
         logError("Failed to load dashboard entries", { error_message: error_data.message });
       } finally {
@@ -126,9 +218,21 @@ export default function Dashboard() {
       }
     };
     init();
+
+    const unsubscribe_docs = firebase_enabled
+      ? subscribe_firestore_documents((cloud_docs) => {
+          if (is_cancelled) return;
+          const merged_docs = merge_local_and_cloud_docs(local_docs_cache, cloud_docs);
+          const metrics = apply_loaded_entries(merged_docs);
+          set_cloud_summary(metrics);
+        })
+      : () => {};
+
     return () => {
       is_cancelled = true;
+      unsubscribe_docs();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Derived pending-scan counts per category
@@ -175,13 +279,30 @@ export default function Dashboard() {
         title_text="Materials to Be Scanned"
         subtitle_text={`Entry summary only · ${storage_root}`}
         actions_slot={
-          <>
-            <Button variant="ghost" icon={RefreshCw} onClick={load_entries}>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
+            <Button
+              variant="ghost"
+              icon={RefreshCw}
+              class_name="w-full sm:w-auto"
+              onClick={load_entries}
+            >
               Refresh
             </Button>
+            {firebase_enabled ? (
+              <Button
+                variant="secondary"
+                icon={Cloud}
+                is_loading={is_cloud_syncing}
+                class_name="w-full sm:w-auto"
+                onClick={handle_sync_dashboard_to_firebase}
+              >
+                Sync Firebase
+              </Button>
+            ) : null}
             <Button
               variant="secondary"
               icon={FolderOpen}
+              class_name="w-full sm:w-auto"
               onClick={() =>
                 open_local_folder().catch(() =>
                   show_toast("Scanner bridge offline — cannot open D: folder", "error")
@@ -190,17 +311,39 @@ export default function Dashboard() {
             >
               Open D: Folder
             </Button>
-            <Link to="/manual-entry">
-              <Button variant="secondary" icon={FilePenLine}>
+            <Link to="/manual-entry" className="w-full sm:w-auto">
+              <Button variant="secondary" icon={FilePenLine} class_name="w-full sm:w-auto">
                 New Entry
               </Button>
             </Link>
-            <Link to="/new-scan">
-              <Button icon={ScanLine}>New Scan</Button>
+            <Link to="/new-scan" className="col-span-2 w-full sm:col-span-1 sm:w-auto">
+              <Button icon={ScanLine} class_name="w-full sm:w-auto">
+                New Scan
+              </Button>
             </Link>
-          </>
+          </div>
         }
       />
+
+      {firebase_enabled ? (
+        <section className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs text-indigo-900">
+          <div className="flex items-center gap-2">
+            <Cloud size={15} className="shrink-0 text-indigo-600" />
+            <span>
+              <strong>Firebase Live Sync</strong> · Total:{" "}
+              <strong>{cloud_summary?.total_entries ?? entry_list.length}</strong> · Manual:{" "}
+              <strong>
+                {cloud_summary?.total_manual_entries ??
+                  entry_list.filter((i) => i.entry_source === "manual").length}
+              </strong>{" "}
+              · To Scan: <strong>{cloud_summary?.total_to_be_scanned ?? total_pending}</strong>
+            </span>
+          </div>
+          <Link to="/settings" className="font-semibold text-indigo-700 hover:underline">
+            Firestore & FCM Settings →
+          </Link>
+        </section>
+      ) : null}
 
       {/* Compact Returnable Gate Pass due / overdue alert strip */}
       {return_alerts.length > 0 ? (

@@ -175,3 +175,21 @@ export const format_currency = (amount_value) =>
  */
 export const clamp_zoom = (zoom_value) =>
   Math.min(300, Math.max(40, zoom_value));
+
+/**
+ * Resolve the scanner bridge URL; on LAN mobile/Android dev clients, route
+ * through Vite's /bridge proxy instead of the phone's own localhost.
+ * @returns {string}
+ */
+export const resolve_scanner_bridge_url = () => {
+  const configured_url = import.meta.env.VITE_SCANNER_BRIDGE_URL || "http://localhost:3920";
+  if (
+    import.meta.env.DEV &&
+    typeof window !== "undefined" &&
+    !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname) &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configured_url)
+  ) {
+    return "/bridge";
+  }
+  return configured_url;
+};

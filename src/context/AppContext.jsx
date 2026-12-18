@@ -3,8 +3,10 @@
  * Process: manage toast notifications and local session sign-in/out using
  * sessionStorage (no passwords or sensitive document payloads persisted).
  */
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { logInfo } from "../utils/common";
+import { get_firebase_analytics } from "../services/firebaseClient";
+import { subscribe_foreground_fcm } from "../services/fcmService";
 
 const AUTH_SESSION_KEY = "smartscanner_auth_session";
 
@@ -47,6 +49,30 @@ export function AppProvider({ children }) {
       );
     }, 3200);
   }, []);
+
+  useEffect(() => {
+    let is_cancelled = false;
+    let unsubscribe_fcm = () => {};
+
+    get_firebase_analytics();
+    subscribe_foreground_fcm((payload) => {
+      if (is_cancelled) return;
+      const title = payload?.notification?.title || payload?.data?.title || "SmartScanner";
+      const body = payload?.notification?.body || payload?.data?.body || "";
+      show_toast(body ? `${title}: ${body}` : title, "info");
+    }).then((unsub) => {
+      if (is_cancelled) {
+        unsub?.();
+      } else {
+        unsubscribe_fcm = unsub || (() => {});
+      }
+    });
+
+    return () => {
+      is_cancelled = true;
+      unsubscribe_fcm();
+    };
+  }, [show_toast]);
 
   /**
    * Sign in the local operator account (admin / admin).
@@ -110,7 +136,7 @@ export function AppProvider({ children }) {
     <AppContext.Provider value={context_value}>
       {children}
       {/* Toast viewport */}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-80 flex-col gap-2">
+      <div className="pointer-events-none fixed inset-x-3 bottom-3 z-[60] flex flex-col gap-2 sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-80">
         {toast_list.map((toast_item) => (
           <div
             key={toast_item.toast_id}

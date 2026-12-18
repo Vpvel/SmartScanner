@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Copy,
   Egg,
   FilePenLine,
@@ -63,6 +64,11 @@ import {
   open_local_folder,
 } from "../services/localStorageService";
 import { get_unlimited_ocr_status } from "../services/ocrEngines/unlimitedOcr";
+import {
+  get_firestore_dashboard_summary,
+  is_firebase_sync_enabled,
+  subscribe_dashboard_summary,
+} from "../services/firebaseCloudService";
 import { useAppContext } from "../context/AppContext";
 import { copy_text_to_clipboard, create_opaque_id, logError } from "../utils/common";
 import { prepare_pages_for_storage } from "../utils/imageHelpers";
@@ -246,6 +252,7 @@ export default function ManualEntry() {
 
   const [storage_info, set_storage_info] = useState(null);
   const [unlimited_status, set_unlimited_status] = useState(null);
+  const [cloud_summary, set_cloud_summary] = useState(null);
   const [recent_records, set_recent_records] = useState([]);
   const [vehicle_entries, set_vehicle_entries] = useState([]);
   const [return_alerts, set_return_alerts] = useState([]);
@@ -286,7 +293,12 @@ export default function ManualEntry() {
   const active_ref_prefix = is_non_returnable_pass ? "NRGP" : active_tab_meta.reference_prefix;
 
   const target_folder_path = useMemo(
-    () => get_category_folder_path(effective_category_key, storage_info?.storage_root),
+    () =>
+      get_category_folder_path(
+        effective_category_key,
+        storage_info?.storage_root,
+        get_today_iso_date()
+      ),
     [effective_category_key, storage_info?.storage_root]
   );
 
@@ -336,15 +348,17 @@ export default function ManualEntry() {
   const refresh_sidebar_data = async (tab_key = active_tab) => {
     set_is_loading_records(true);
     try {
-      const [info_res, recent_list, ve_res, rgp_res, uocr_res] = await Promise.all([
+      const [info_res, recent_list, ve_res, rgp_res, uocr_res, cloud_res] = await Promise.all([
         get_local_storage_info().catch(() => null),
         fetch_tab_recent_records(tab_key),
         search_documents({ category_key: "vehicle_entry" }).catch(() => ({ documents: [] })),
         search_documents({ category_key: "returnable_gate_pass" }).catch(() => ({ documents: [] })),
         get_unlimited_ocr_status().catch(() => null),
+        is_firebase_sync_enabled() ? get_firestore_dashboard_summary().catch(() => null) : Promise.resolve(null),
       ]);
       set_storage_info(info_res);
       set_unlimited_status(uocr_res);
+      if (cloud_res) set_cloud_summary(cloud_res);
       set_recent_records(recent_list);
       set_vehicle_entries((ve_res.documents || []).slice(0, 25));
       set_return_alerts(
@@ -365,7 +379,7 @@ export default function ManualEntry() {
     const init = async () => {
       set_is_generating_id(true);
       if (needs_sge_auto) set_is_generating_sge(true);
-      const [next_ref, next_sge, info_res, recent_list, ve_res, rgp_res, uocr_res] =
+      const [next_ref, next_sge, info_res, recent_list, ve_res, rgp_res, uocr_res, cloud_res] =
         await Promise.all([
           fetch_next_ref_safe(active_ref_prefix),
           needs_sge_auto ? fetch_next_ref_safe("SGE") : Promise.resolve(""),
@@ -376,10 +390,12 @@ export default function ManualEntry() {
             documents: [],
           })),
           get_unlimited_ocr_status().catch(() => null),
+          is_firebase_sync_enabled() ? get_firestore_dashboard_summary().catch(() => null) : Promise.resolve(null),
         ]);
       if (is_cancelled) return;
       set_storage_info(info_res);
       set_unlimited_status(uocr_res);
+      if (cloud_res) set_cloud_summary(cloud_res);
       set_recent_records(recent_list);
       set_vehicle_entries((ve_res.documents || []).slice(0, 25));
       set_return_alerts(
@@ -399,8 +415,16 @@ export default function ManualEntry() {
       set_is_generating_sge(false);
     };
     init();
+    const unsub_summary = is_firebase_sync_enabled()
+      ? subscribe_dashboard_summary((summary) => {
+          if (!is_cancelled && summary) {
+            set_cloud_summary(summary);
+          }
+        })
+      : () => {};
     return () => {
       is_cancelled = true;
+      unsub_summary();
     };
     // Only re-run when active tab changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -875,21 +899,32 @@ export default function ManualEntry() {
         title_text="Manual Entry"
         subtitle_text="Structured gate & inward entries with auto-generated unique IDs"
         actions_slot={
-          <>
-            <Button variant="secondary" icon={FolderOpen} onClick={() => handle_open_folder()}>
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
+            <Button
+              variant="secondary"
+              icon={FolderOpen}
+              class_name="w-full sm:w-auto"
+              onClick={() => handle_open_folder()}
+            >
               Open Folder
             </Button>
             <Button
               variant="secondary"
               icon={Library}
+              class_name="w-full sm:w-auto"
               onClick={() => navigate_to("/document-library")}
             >
               Library
             </Button>
-            <Button icon={Save} is_loading={is_saving} onClick={() => handle_save(false)}>
+            <Button
+              icon={Save}
+              is_loading={is_saving}
+              class_name="col-span-2 w-full sm:col-span-1 sm:w-auto"
+              onClick={() => handle_save(false)}
+            >
               {editing_doc ? "Update Entry" : "Save Entry"}
             </Button>
-          </>
+          </div>
         }
       />
 
@@ -913,8 +948,8 @@ export default function ManualEntry() {
         </section>
       ) : null}
 
-      {/* Clean 5-tab workflow selector cards with Auto-ID prefix */}
-      <section className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+      {/* Clean 5-tab workflow selector cards (horizontal snap-scroll on mobile) */}
+      <section className="mb-4 flex snap-x snap-mandatory gap-2.5 overflow-x-auto pb-2 sm:mb-5 sm:grid sm:grid-cols-2 sm:gap-3 sm:overflow-visible sm:pb-0 lg:grid-cols-3 xl:grid-cols-5">
         {MANUAL_WORKFLOW_TABS.map((tab_item) => {
           const IconComp = WORKFLOW_ICONS[tab_item.key] || FilePenLine;
           const is_active = active_tab === tab_item.key;
@@ -924,7 +959,7 @@ export default function ManualEntry() {
               key={tab_item.key}
               type="button"
               onClick={() => switch_tab(tab_item.key)}
-              className={`group flex flex-col overflow-hidden rounded-2xl border bg-white text-left shadow-sm transition ${
+              className={`group flex min-w-[210px] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border bg-white text-left shadow-sm transition sm:min-w-0 sm:shrink ${
                 is_active
                   ? tab_item.active_ring_class
                   : "border-slate-200 hover:-translate-y-0.5 hover:border-slate-300 hover:shadow"
@@ -965,7 +1000,7 @@ export default function ManualEntry() {
       <div className="grid gap-6 xl:grid-cols-12">
         <section className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm xl:col-span-8">
           {/* Auto-ID & Save Mode Header Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-5 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-3.5 py-3.5 sm:px-5 sm:py-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span
@@ -1003,6 +1038,16 @@ export default function ManualEntry() {
                   />
                   {unlimited_status?.online ? "Unlimited-OCR Online" : "Unlimited-OCR Offline"}
                 </Link>
+                {is_firebase_sync_enabled() ? (
+                  <Link
+                    to="/settings"
+                    className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200 hover:bg-indigo-100"
+                    title="View Firestore & FCM Dashboard count sync in Settings"
+                  >
+                    <Cloud size={11} />
+                    Firebase{cloud_summary ? ` (${cloud_summary.total_entries ?? 0})` : " Sync"}
+                  </Link>
+                ) : null}
               </div>
               <p className="mt-1 break-all font-mono text-[11px] text-slate-500">
                 {target_folder_path}
@@ -1057,8 +1102,8 @@ export default function ManualEntry() {
           </div>
 
           {/* Compact connected Step Progress Rail */}
-          <div className="border-b border-slate-100 px-5 py-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+          <div className="border-b border-slate-100 px-3.5 py-3 sm:px-5">
+            <div className="flex flex-col gap-1 text-[11px] text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
               <span className="font-semibold uppercase tracking-wide text-slate-600">
                 {active_tab_meta.title}
               </span>
@@ -1086,7 +1131,7 @@ export default function ManualEntry() {
             </div>
           </div>
 
-          <div className="p-5">
+          <div className="p-3.5 sm:p-5">
             {/* Inline validation summary banner */}
             {Object.keys(field_errors).length > 0 ? (
               <div
@@ -1367,18 +1412,23 @@ export default function ManualEntry() {
           </div>
 
           {/* Clean aligned Form Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50/70 px-5 py-3.5">
+          <div className="flex flex-col gap-3 border-t border-slate-200 bg-slate-50/70 px-3.5 py-3.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:px-5">
             <span className="text-xs text-slate-500">
               <span className="text-rose-500">*</span> Required fields · Unique IDs auto-assigned on save
             </span>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="ghost" onClick={handle_reset_form}>
+            <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+              <Button
+                variant="ghost"
+                class_name="min-h-[42px] w-full sm:min-h-0 sm:w-auto"
+                onClick={handle_reset_form}
+              >
                 Clear
               </Button>
               <Button
                 variant="secondary"
                 is_loading={is_saving}
                 is_disabled={is_generating_id}
+                class_name="min-h-[42px] w-full sm:min-h-0 sm:w-auto"
                 onClick={() => handle_save(true)}
               >
                 Save & New
@@ -1387,6 +1437,7 @@ export default function ManualEntry() {
                 icon={Save}
                 is_loading={is_saving}
                 is_disabled={is_generating_id}
+                class_name="col-span-2 min-h-[44px] w-full sm:col-span-1 sm:min-h-0 sm:w-auto"
                 onClick={() => handle_save(false)}
               >
                 {editing_doc ? "Update Entry" : "Save Entry"}
@@ -1397,7 +1448,7 @@ export default function ManualEntry() {
 
         {/* Right panel — searchable Recent Records + collapsible JSON preview */}
         <section className="min-w-0 space-y-5 xl:col-span-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
                 Recent {active_tab_meta.short_title}
@@ -1421,7 +1472,7 @@ export default function ManualEntry() {
                 value={recent_search}
                 onChange={(event) => set_recent_search(event.target.value)}
                 placeholder="Search ID, supplier, vehicle..."
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs outline-none focus:border-blue-500 focus:bg-white"
+                className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-base outline-none focus:border-blue-500 focus:bg-white sm:h-9 sm:text-xs"
               />
             </div>
 

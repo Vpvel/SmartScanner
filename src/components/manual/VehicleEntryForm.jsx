@@ -58,7 +58,7 @@ export default function VehicleEntryForm({
               type="button"
               onClick={on_refresh_gate_no}
               title="Generate next SGE number"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 sm:h-10 sm:w-10"
             >
               <RefreshCw size={15} />
             </button>
@@ -78,7 +78,7 @@ export default function VehicleEntryForm({
                   key={type_text}
                   type="button"
                   onClick={() => set_field("movement_type", type_text)}
-                  className={`h-10 rounded-xl border px-2 text-xs font-semibold transition ${
+                  className={`h-11 rounded-xl border px-2 text-xs font-semibold transition sm:h-10 ${
                     is_selected
                       ? "border-blue-600 bg-blue-600 text-white"
                       : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -224,7 +224,7 @@ export default function VehicleEntryForm({
           <textarea
             id="ve-notes"
             rows={2}
-            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 sm:text-sm"
             placeholder="Verification remarks, seal number, or gate notes"
             value={form_data.notes || ""}
             onChange={(event) => set_field("notes", event.target.value)}

@@ -14,7 +14,7 @@ const VEHICLE_PATTERN = /^[A-Z0-9][A-Z0-9\s-]{2,18}[A-Z0-9]$/i;
  * Shared Tailwind input class builder with consistent height, focus ring, and error state.
  */
 export const get_input_class = (has_error = false, extra_class = "") =>
-  `h-10 w-full min-w-0 rounded-xl border px-3 text-sm outline-none transition ${
+  `h-11 sm:h-10 w-full min-w-0 rounded-xl border px-3 text-base sm:text-sm outline-none transition ${
     has_error
       ? "border-rose-400 bg-rose-50/40 text-slate-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
       : "border-slate-300 bg-white text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"

@@ -18,7 +18,7 @@ export default function Modal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
       <button
         type="button"
         className="absolute inset-0 bg-slate-900/40"
@@ -26,8 +26,8 @@ export default function Modal({
         onClick={on_close}
       />
       <div className={`relative z-10 w-full ${width_class} rounded-2xl bg-white shadow-xl`}>
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <h3 className="text-lg font-semibold text-slate-900">{title_text}</h3>
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 sm:px-5 sm:py-4">
+          <h3 className="text-base font-semibold text-slate-900 sm:text-lg">{title_text}</h3>
           <button
             type="button"
             onClick={on_close}
@@ -37,9 +37,9 @@ export default function Modal({
             <X size={18} />
           </button>
         </div>
-        <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
+        <div className="max-h-[80vh] overflow-y-auto px-4 py-3 sm:max-h-[70vh] sm:px-5 sm:py-4">{children}</div>
         {footer_slot ? (
-          <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">{footer_slot}</div>
+          <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 px-4 py-3 sm:px-5 sm:py-4">{footer_slot}</div>
         ) : null}
       </div>
     </div>

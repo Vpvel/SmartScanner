@@ -92,13 +92,17 @@ export const downscale_image_url = async (
 export const prepare_pages_for_storage = async (page_list = []) => {
   const prepared_pages = [];
   for (const page_item of page_list) {
-    // Keep high quality (2400px / 0.92 JPEG) so OCR stays accurate while saving .jpg
-    const compressed_url = await downscale_image_url(page_item.image_url, 2400, 0.92, {
-      force_jpeg: true,
-    });
+    const raw_url = String(page_item?.image_url || "");
+    const is_raster_image = /^data:image\//i.test(raw_url);
+    // Keep high quality (2400px / 0.92 JPEG) for images; preserve PDFs/docs as-is
+    const processed_url = is_raster_image
+      ? await downscale_image_url(raw_url, 2400, 0.92, {
+          force_jpeg: true,
+        })
+      : raw_url;
     prepared_pages.push({
       ...page_item,
-      image_url: compressed_url,
+      image_url: processed_url,
     });
   }
   return prepared_pages;

@@ -34,12 +34,12 @@ export default function AppLayout() {
   return (
     <div className="min-h-full bg-[var(--color_bg)]">
       <Sidebar is_open={is_sidebar_open} on_close={() => set_is_sidebar_open(false)} />
-      <div className="lg:pl-[260px]">
+      <div className="min-w-0 overflow-x-hidden lg:pl-[260px]">
         <Header
           page_title={page_title}
           on_menu_click={() => set_is_sidebar_open(true)}
         />
-        <main className="px-4 py-6 sm:px-6 lg:px-8">
+        <main className="px-3 py-4 sm:px-6 sm:py-6 lg:px-8">
           <Outlet />
         </main>
       </div>

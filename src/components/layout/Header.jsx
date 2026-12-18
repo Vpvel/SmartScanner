@@ -16,19 +16,19 @@ export default function Header({ on_menu_click, page_title = "Dashboard" }) {
     navigate_to("/login", { replace: true });
   };
   return (
-    <header className="sticky top-0 z-20 flex items-center justify-between gap-4 border-b border-slate-200 bg-white/95 px-4 py-3 backdrop-blur sm:px-6">
-      <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur sm:gap-4 sm:px-6 sm:py-3">
+      <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
         <button
           type="button"
           onClick={on_menu_click}
-          className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
+          className="shrink-0 rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
           aria-label="Open navigation"
         >
           <Menu size={20} />
         </button>
-        <div>
-          <p className="text-xs font-medium uppercase tracking-wider text-slate-400">Workspace</p>
-          <p className="text-sm font-semibold text-slate-800">{page_title}</p>
+        <div className="min-w-0">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Workspace</p>
+          <p className="truncate text-sm font-semibold text-slate-800">{page_title}</p>
         </div>
       </div>
 
