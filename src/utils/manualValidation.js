@@ -14,7 +14,7 @@ const VEHICLE_PATTERN = /^[A-Z0-9][A-Z0-9\s-]{2,18}[A-Z0-9]$/i;
  * Shared Tailwind input class builder with consistent height, focus ring, and error state.
  */
 export const get_input_class = (has_error = false, extra_class = "") =>
-  `h-10 w-full min-w-0 rounded-xl border px-3 text-sm outline-none transition ${
+  `h-11 sm:h-10 w-full min-w-0 rounded-xl border px-3 text-base sm:text-sm outline-none transition ${
     has_error
       ? "border-rose-400 bg-rose-50/40 text-slate-900 focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
       : "border-slate-300 bg-white text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -271,6 +271,25 @@ export const validate_workflow_fields = (workflow_key, form_data = {}, options =
     }
     if (status === "closed" && !String(form_data.exit_time || "").trim()) {
       set_error("exit_time", "Exit time is required when closing entry.");
+    }
+  } else if (workflow_key === "eway_bill") {
+    const ewb_no = String(form_data.ewb_number || "").trim();
+    const doc_no = String(form_data.doc_number || "").trim();
+    const supplier = String(form_data.supplier_name || "").trim();
+    const vehicle = String(form_data.vehicle_number || "").trim();
+    const total_val = parse_numeric(form_data.total_value);
+
+    if (!ewb_no) {
+      set_error("ewb_number", "E-Way Bill No. is required.");
+    }
+    if (!doc_no && !supplier) {
+      set_error("supplier_name", "Enter supplier/consignor or invoice/document number.");
+    }
+    if (vehicle && !VEHICLE_PATTERN.test(vehicle)) {
+      set_error("vehicle_number", "Enter a valid vehicle number (e.g. TN 38 AB 1234).");
+    }
+    if (total_val !== null && (Number.isNaN(total_val) || total_val < 0)) {
+      set_error("total_value", "Total value cannot be negative.");
     }
   } else {
     // Custom Key / Value Entry

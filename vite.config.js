@@ -34,6 +34,13 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    proxy: {
+      "/bridge": {
+        target: "http://127.0.0.1:3920",
+        changeOrigin: true,
+        rewrite: (route_path) => route_path.replace(/^\/bridge/, ""),
+      },
+    },
   },
   assetsInclude: ["**/*.wasm"],
   optimizeDeps: {

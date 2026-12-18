@@ -5,6 +5,9 @@
  */
 import { useEffect, useState } from "react";
 import {
+  BellRing,
+  Cloud,
+  Copy,
   Database,
   Download,
   FolderOpen,
@@ -18,6 +21,7 @@ import {
 } from "lucide-react";
 import PageHeader from "../components/common/PageHeader";
 import Button from "../components/common/Button";
+import UserManagementCard from "../components/settings/UserManagementCard";
 import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
 import {
   get_local_storage_info,
@@ -44,6 +48,21 @@ import {
 } from "../services/mailService";
 import { get_today_iso_date } from "../constants/manualWorkflows";
 import { useAppContext } from "../context/AppContext";
+import { copy_text_to_clipboard } from "../utils/common";
+import { get_firebase_config_summary } from "../services/firebaseClient";
+import {
+  is_firebase_sync_enabled,
+  set_firebase_sync_enabled,
+  sync_all_documents_to_firestore,
+  test_firestore_connection,
+} from "../services/firebaseCloudService";
+import {
+  enable_fcm_notifications,
+  get_fcm_environment_status,
+  get_stored_vapid_key,
+  set_stored_vapid_key,
+} from "../services/fcmService";
+import { search_documents } from "../services/documentService";
 
 const STORAGE_MODE_OPTIONS = [
   {
@@ -110,6 +129,14 @@ export default function Settings() {
   });
   const [mysql_error, set_mysql_error] = useState("");
   const [is_mysql_busy, set_is_mysql_busy] = useState(false);
+
+  const firebase_summary = get_firebase_config_summary();
+  const [firebase_sync_on, set_firebase_sync_on] = useState(is_firebase_sync_enabled);
+  const [firebase_test_result, set_firebase_test_result] = useState(null);
+  const [firebase_error, set_firebase_error] = useState("");
+  const [is_firebase_busy, set_is_firebase_busy] = useState(false);
+  const [fcm_vapid_key, set_fcm_vapid_key] = useState(get_stored_vapid_key);
+  const [fcm_env_status, set_fcm_env_status] = useState(get_fcm_environment_status);
 
   const load_storage_info = async () => {
     try {
@@ -441,6 +468,76 @@ export default function Settings() {
       show_toast(msg, "error");
     } finally {
       set_is_mail_busy(false);
+    }
+  };
+
+  const handle_toggle_firebase_sync = (checked_val) => {
+    set_firebase_sync_on(checked_val);
+    set_firebase_sync_enabled(checked_val);
+    show_toast(
+      checked_val ? "Cloud Firestore auto-sync enabled" : "Cloud Firestore auto-sync paused",
+      "info"
+    );
+  };
+
+  const handle_test_firestore = async () => {
+    set_is_firebase_busy(true);
+    set_firebase_error("");
+    try {
+      const res = await test_firestore_connection();
+      set_firebase_test_result(res);
+      show_toast(
+        `Firestore connected (${res.project_id}) · ${res.document_count} cloud record(s)`,
+        "success"
+      );
+    } catch (error_data) {
+      const msg = error_data?.message || "Firestore connection failed";
+      set_firebase_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_firebase_busy(false);
+    }
+  };
+
+  const handle_sync_all_firestore = async () => {
+    set_is_firebase_busy(true);
+    set_firebase_error("");
+    try {
+      const local_res = await search_documents({});
+      const docs = local_res?.documents || [];
+      const sync_res = await sync_all_documents_to_firestore(docs);
+      const checked = await test_firestore_connection().catch(() => null);
+      if (checked) set_firebase_test_result(checked);
+      show_toast(
+        `Synced ${sync_res.synced_count} record(s) to Cloud Firestore${
+          sync_res.failed_count > 0 ? ` (${sync_res.failed_count} failed)` : ""
+        }`,
+        sync_res.failed_count > 0 ? "info" : "success"
+      );
+    } catch (error_data) {
+      const msg = error_data?.message || "Bulk Firestore sync failed";
+      set_firebase_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_firebase_busy(false);
+    }
+  };
+
+  const handle_enable_fcm = async () => {
+    set_is_firebase_busy(true);
+    set_firebase_error("");
+    try {
+      set_stored_vapid_key(fcm_vapid_key);
+      const res = await enable_fcm_notifications({ vapid_key: fcm_vapid_key });
+      set_fcm_env_status(get_fcm_environment_status());
+      show_toast(`FCM notifications enabled (${res.token.slice(0, 10)}...)`, "success");
+    } catch (error_data) {
+      set_fcm_env_status(get_fcm_environment_status());
+      const msg = error_data?.message || "Failed to enable FCM push notifications";
+      set_firebase_error(msg);
+      show_toast(msg, "error");
+    } finally {
+      set_is_firebase_busy(false);
     }
   };
 
@@ -1128,6 +1225,154 @@ export default function Settings() {
               </table>
             </div>
           ) : null}
+        </section>
+
+        {/* Admin & Gate Security User Creation + Password + FCM Sync */}
+        <UserManagementCard />
+
+        {/* Firebase Cloud Firestore, Storage & FCM Push Notifications */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+                <Cloud size={16} className="text-amber-600" />
+                Firebase Cloud (Firestore, Storage & FCM)
+              </h2>
+              <p className="mt-1 text-xs text-slate-500">
+                Project:{" "}
+                <span className="font-mono font-semibold text-slate-700">
+                  {firebase_summary.project_id || "Not configured"}
+                </span>{" "}
+                · Bucket:{" "}
+                <span className="font-mono text-slate-600">
+                  {firebase_summary.storage_bucket || "—"}
+                </span>
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={RefreshCw}
+                is_loading={is_firebase_busy}
+                onClick={handle_test_firestore}
+              >
+                Test Firestore
+              </Button>
+              <Button
+                size="sm"
+                icon={Cloud}
+                is_loading={is_firebase_busy}
+                onClick={handle_sync_all_firestore}
+              >
+                Sync Local to Cloud
+              </Button>
+            </div>
+          </div>
+
+          {firebase_error ? (
+            <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+              {firebase_error}
+            </div>
+          ) : null}
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-semibold text-slate-800">
+                <span>Auto-sync Entries & Files to Firestore / Storage</span>
+                <input
+                  type="checkbox"
+                  checked={firebase_sync_on}
+                  onChange={(event) => handle_toggle_firebase_sync(event.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+              </label>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+                Saves metadata to <span className="font-mono">smartscanner_documents</span> and
+                uploads attachments to date-wise paths{" "}
+                <span className="font-mono">smartscanner/&lt;category&gt;/&lt;YYYY-MM-DD&gt;/</span>.
+              </p>
+              {firebase_test_result ? (
+                <div className="mt-2.5 rounded-lg bg-emerald-50 px-2.5 py-2 text-[11px] font-medium text-emerald-700">
+                  <p>
+                    Connected to {firebase_test_result.project_id} ·{" "}
+                    {firebase_test_result.document_count} document(s) synced
+                  </p>
+                  {firebase_test_result.dashboard_summary ? (
+                    <p className="mt-1 font-mono text-[10px] text-emerald-800">
+                      Dashboard FCM Counts → Total:{" "}
+                      {firebase_test_result.dashboard_summary.total_entries ?? 0} | To Scan:{" "}
+                      {firebase_test_result.dashboard_summary.total_to_be_scanned ?? 0} | Material:{" "}
+                      {firebase_test_result.dashboard_summary.kpi_values?.material_inwards_pending ??
+                        0}{" "}
+                      | Vehicle/RGP:{" "}
+                      {firebase_test_result.dashboard_summary.kpi_values
+                        ?.vehicle_and_gate_pass_pending ?? 0}{" "}
+                      | Egg:{" "}
+                      {firebase_test_result.dashboard_summary.kpi_values?.egg_inward_pending ?? 0}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <BellRing size={14} className="text-blue-600" />
+                  FCM Push Notifications
+                </span>
+                <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-700">
+                  Permission: {fcm_env_status.notification_permission}
+                </span>
+              </div>
+              <label className="mb-1 mt-2.5 block text-[11px] font-medium text-slate-600">
+                Web Push VAPID Key (Firebase Console → Cloud Messaging)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={fcm_vapid_key}
+                  onChange={(event) => {
+                    set_fcm_vapid_key(event.target.value);
+                    set_stored_vapid_key(event.target.value);
+                  }}
+                  placeholder="Paste public VAPID key (B...)"
+                  className="h-9 min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 font-mono text-xs outline-none focus:border-blue-500"
+                />
+                <Button
+                  size="sm"
+                  icon={BellRing}
+                  is_loading={is_firebase_busy}
+                  onClick={handle_enable_fcm}
+                >
+                  Enable FCM
+                </Button>
+              </div>
+              {fcm_env_status.saved_token ? (
+                <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-blue-50 px-2.5 py-1.5 text-[11px] text-blue-800">
+                  <span className="truncate font-mono">{fcm_env_status.saved_token}</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copy_text_to_clipboard(fcm_env_status.saved_token);
+                      show_toast(ok ? "FCM token copied" : "Copy failed", ok ? "success" : "error");
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 font-semibold hover:underline"
+                  >
+                    <Copy size={11} />
+                    Copy
+                  </button>
+                </div>
+              ) : null}
+              {!fcm_env_status.is_secure_context ? (
+                <p className="mt-2 text-[11px] text-amber-700">
+                  Note: Android/mobile FCM Web Push requires HTTPS (HTTP Wi-Fi URLs block Service
+                  Workers).
+                </p>
+              ) : null}
+            </div>
+          </div>
         </section>
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

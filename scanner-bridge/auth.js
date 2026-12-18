@@ -6,6 +6,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import { promisify } from "util";
+import { authenticate_sqlite_user, list_sqlite_users } from "./sqliteStore.js";
 
 const scrypt = promisify(crypto.scrypt);
 const LOGIN_FILE = process.env.APP_LOGIN_FILE || "";
@@ -28,12 +29,36 @@ const is_same = (left, right) => {
   return crypto.timingSafeEqual(digest(left), digest(right));
 };
 
+// Seeded by sqliteStore with the password "admin", so never accepted here
+const SEEDED_USER_ID = "usr_admin_default";
+
+const file_user = (username) => ({ username, display_name: "Administrator", role: "admin" });
+
+/**
+ * Return the signed-in user's profile, or null if the password is wrong.
+ */
 const check_password = async (username, password) => {
-  if (!is_auth_required) return username === "admin" && password === "admin";
+  if (!is_auth_required) {
+    return username === "admin" && password === "admin" ? file_user(username) : null;
+  }
   const account = read_account();
   const hash = await scrypt(password, Buffer.from(account.salt, "hex"), 32);
   const is_password_ok = is_same(hash.toString("hex"), account.hash);
-  return is_same(username, account.username) && is_password_ok;
+  if (is_same(username, account.username)) return is_password_ok ? file_user(username) : null;
+
+  const result = authenticate_sqlite_user(username, password);
+  return result.ok && result.user.user_id !== SEEDED_USER_ID ? result.user : null;
+};
+
+/**
+ * Re-read the account on each request so disabling or deleting it takes effect at once.
+ */
+const to_user = (session) => {
+  if (!session.user_id) return file_user(session.username);
+  const user = list_sqlite_users().find((item) => item.user_id === session.user_id);
+  if (!user?.is_active) return null;
+  const { user_id, username, display_name, role } = user;
+  return { user_id, username, display_name, role };
 };
 
 const get_token = (request) => {
@@ -63,8 +88,6 @@ const set_cookie = (request, response, token, max_age_seconds) => {
   );
 };
 
-const to_user = (username) => ({ username, display_name: "Administrator", role: "admin" });
-
 export const handle_login = async (request, response) => {
   try {
     const now = Date.now();
@@ -83,16 +106,18 @@ export const handle_login = async (request, response) => {
 
     const username = String(request.body?.username || "").trim();
     const password = String(request.body?.password || "").slice(0, 200);
-    if (!(await check_password(username, password))) {
+    const user = await check_password(username, password);
+    if (!user) {
       console.warn("[auth] failed sign-in from", client_ip);
       response.status(401).json({ error_message: "Invalid username or password." });
       return;
     }
     failures.delete(client_ip);
     const token = crypto.randomBytes(32).toString("hex");
-    sessions.set(token, { username, expires_at: now + SESSION_MS });
+    const session = { username: user.username, user_id: user.user_id, expires_at: now + SESSION_MS };
+    sessions.set(token, session);
     set_cookie(request, response, token, SESSION_MS / 1000);
-    response.json({ user: to_user(username) });
+    response.json({ user: to_user(session) });
   } catch (error_data) {
     console.error("[auth] login failed", error_data.message);
     response.status(500).json({ error_message: "Sign-in is unavailable." });
@@ -103,7 +128,7 @@ export const handle_session = (request, response) => {
   const session = get_session(request);
   response.json({
     auth_required: is_auth_required,
-    user: session ? to_user(session.username) : null,
+    user: session ? to_user(session) : null,
   });
 };
 
@@ -114,9 +139,23 @@ export const handle_logout = (request, response) => {
 };
 
 export const require_login = (request, response, next) => {
-  if (!is_auth_required || get_session(request)) {
+  if (!is_auth_required) {
+    next();
+    return;
+  }
+  const session = get_session(request);
+  request.user = session ? to_user(session) : null;
+  if (request.user) {
     next();
     return;
   }
   response.status(401).json({ error_message: "Please sign in." });
+};
+
+export const require_admin = (request, response, next) => {
+  if (!is_auth_required || request.user?.role === "admin") {
+    next();
+    return;
+  }
+  response.status(403).json({ error_message: "Administrator access is required." });
 };

@@ -9,6 +9,7 @@ import AppLayout from "./components/layout/AppLayout";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import NewScan from "./pages/NewScan";
+import OcrCameraCapture from "./pages/OcrCameraCapture";
 import BatchScanning from "./pages/BatchScanning";
 import OcrProcessing from "./pages/OcrProcessing";
 import OcrReview from "./pages/OcrReview";
@@ -33,6 +34,14 @@ function ProtectedAppLayout() {
   return <AppLayout />;
 }
 
+function RestrictGateUserRoute({ children }) {
+  const { is_gate_security } = useAppContext();
+  if (is_gate_security) {
+    return <Navigate to="/" replace />;
+  }
+  return children;
+}
+
 export default function App() {
   return (
     <AppProvider>
@@ -42,14 +51,29 @@ export default function App() {
           <Route element={<ProtectedAppLayout />}>
             <Route index element={<Dashboard />} />
             <Route path="new-scan" element={<NewScan />} />
+            <Route path="ocr-camera-capture" element={<OcrCameraCapture />} />
             <Route path="batch-scanning" element={<BatchScanning />} />
             <Route path="ocr-processing" element={<OcrProcessing />} />
             <Route path="ocr-review/:document_id" element={<OcrReview />} />
             <Route path="document-library" element={<DocumentLibrary />} />
             <Route path="manual-entry" element={<ManualEntry />} />
             <Route path="validation-queue" element={<ValidationQueue />} />
-            <Route path="reports" element={<Reports />} />
-            <Route path="settings" element={<Settings />} />
+            <Route
+              path="reports"
+              element={
+                <RestrictGateUserRoute>
+                  <Reports />
+                </RestrictGateUserRoute>
+              }
+            />
+            <Route
+              path="settings"
+              element={
+                <RestrictGateUserRoute>
+                  <Settings />
+                </RestrictGateUserRoute>
+              }
+            />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

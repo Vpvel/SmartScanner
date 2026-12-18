@@ -55,6 +55,11 @@ export const STORAGE_CATEGORIES = [
     folder_name: "Material Outwards - Non-Returnable",
   },
   {
+    category_key: "eway_bill",
+    category_name: "E-Way Bills",
+    folder_name: "E-Way Bills",
+  },
+  {
     category_key: "manual_entries",
     category_name: "Manual Entries",
     folder_name: "Manual Entries",
@@ -69,7 +74,17 @@ const MIME_TO_EXT = {
   "image/png": "png",
   "image/tiff": "tiff",
   "image/webp": "webp",
+  "image/bmp": "bmp",
+  "image/gif": "gif",
   "image/svg+xml": "svg",
+  "application/pdf": "pdf",
+  "text/plain": "txt",
+  "text/csv": "csv",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/rtf": "rtf",
 };
 
 const EXT_TO_MIME = {
@@ -79,8 +94,52 @@ const EXT_TO_MIME = {
   ".tiff": "image/tiff",
   ".tif": "image/tiff",
   ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".gif": "image/gif",
   ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".rtf": "application/rtf",
 };
+
+const SAFE_DOC_EXTENSIONS = new Set([
+  "jpg",
+  "jpeg",
+  "png",
+  "tiff",
+  "tif",
+  "webp",
+  "bmp",
+  "gif",
+  "svg",
+  "pdf",
+  "txt",
+  "csv",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "rtf",
+]);
+
+/**
+ * Format a date as local YYYY-MM-DD for date-wise folder organization.
+ */
+const get_local_date_folder = (date_input = null) => {
+  const parsed = date_input ? new Date(date_input) : new Date();
+  const safe_date = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  const year = safe_date.getFullYear();
+  const month = String(safe_date.getMonth() + 1).padStart(2, "0");
+  const day = String(safe_date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+
+const is_date_folder_name = (folder_name = "") => /^\d{4}-\d{2}-\d{2}$/.test(folder_name);
 
 /**
  * Look up category metadata by key; default to manual_entries if unknown.
@@ -175,14 +234,17 @@ export const ensure_storage_structure = async () => {
 /**
  * Parse a base64 data URL into buffer, MIME type, and file extension.
  */
-const parse_data_url = (data_url) => {
+const parse_data_url = (data_url, fallback_name = "") => {
   const match_result = /^data:([^;,]+);base64,(.+)$/s.exec(String(data_url || ""));
   if (!match_result) {
     return null;
   }
   const mime_type = match_result[1].toLowerCase().trim();
   const image_buffer = Buffer.from(match_result[2], "base64");
-  const file_ext = MIME_TO_EXT[mime_type] || "bin";
+  const name_ext = path.extname(String(fallback_name || "")).replace(".", "").toLowerCase();
+  const file_ext =
+    MIME_TO_EXT[mime_type] ||
+    (SAFE_DOC_EXTENSIONS.has(name_ext) ? (name_ext === "jpeg" ? "jpg" : name_ext) : "bin");
   return { mime_type, image_buffer, file_ext };
 };
 
@@ -209,23 +271,33 @@ const write_json_file = async (target_path, data_object) => {
 };
 
 /**
- * Persist page image data URLs as separate image files inside doc_dir.
+ * Persist page images and documentation files inside doc_dir.
  */
 const write_page_files = async (doc_dir, pages = []) => {
   const pages_meta = [];
 
   for (let index_number = 0; index_number < pages.length; index_number += 1) {
     const page_item = pages[index_number] || {};
-    const parsed = parse_data_url(page_item.image_url);
+    const parsed = parse_data_url(
+      page_item.image_url,
+      page_item.original_name || page_item.file_name || ""
+    );
     if (!parsed) {
       continue;
     }
-    const file_name = `page_${index_number + 1}.${parsed.file_ext}`;
+    const is_image = parsed.mime_type.startsWith("image/");
+    const raw_base = page_item.original_name
+      ? path.basename(page_item.original_name, path.extname(page_item.original_name))
+      : "";
+    const file_name = is_image
+      ? `page_${index_number + 1}.${parsed.file_ext}`
+      : `doc_${index_number + 1}${raw_base ? `_${sanitize_segment(raw_base, "file")}` : ""}.${parsed.file_ext}`;
     const file_path = ensure_inside_root(path.join(doc_dir, file_name));
     await fs.writeFile(file_path, parsed.image_buffer);
     pages_meta.push({
       page_id: page_item.page_id || `PAGE_${index_number + 1}`,
       file_name,
+      original_name: page_item.original_name || file_name,
       mime_type: parsed.mime_type,
       scanned_at: page_item.scanned_at || new Date().toISOString(),
       source: page_item.source || "wia_bridge",
@@ -233,6 +305,37 @@ const write_page_files = async (doc_dir, pages = []) => {
   }
 
   return pages_meta;
+};
+
+/**
+ * Save a date-wise copy of attached images & documents under D:\SKM OCR Smart Scanner\Date-Wise Copies\<YYYY-MM-DD>\<Category>\.
+ */
+const save_date_wise_copies = async ({
+  date_folder,
+  category_item,
+  reference_number,
+  doc_dir,
+  pages_meta = [],
+}) => {
+  if (!pages_meta || pages_meta.length === 0) {
+    return "";
+  }
+  const safe_date = is_date_folder_name(date_folder) ? date_folder : get_local_date_folder();
+  const safe_ref = sanitize_segment(reference_number, "DOC");
+  const copy_dir = ensure_inside_root(
+    path.join(STORAGE_ROOT, "Date-Wise Copies", safe_date, category_item.folder_name)
+  );
+  await fs.mkdir(copy_dir, { recursive: true });
+
+  for (const meta_item of pages_meta) {
+    if (!meta_item?.file_name) continue;
+    const src_path = ensure_inside_root(path.join(doc_dir, path.basename(meta_item.file_name)));
+    if (!(await path_exists(src_path))) continue;
+    const dest_name = `${safe_ref}_${path.basename(meta_item.file_name)}`;
+    const dest_path = ensure_inside_root(path.join(copy_dir, dest_name));
+    await fs.copyFile(src_path, dest_path);
+  }
+  return copy_dir;
 };
 
 /**
@@ -255,6 +358,8 @@ const hydrate_pages = async (doc_dir, pages_meta = []) => {
     hydrated.push({
       page_id: meta_item.page_id,
       file_name: safe_file_name,
+      original_name: meta_item.original_name || safe_file_name,
+      mime_type,
       scanned_at: meta_item.scanned_at,
       source: meta_item.source,
       image_url: `data:${mime_type};base64,${file_buffer.toString("base64")}`,
@@ -311,11 +416,44 @@ const compute_return_alert = (document_data = {}) => {
 };
 
 /**
- * Scan all category folders and read document.json records from disk.
+ * Scan all category folders (including YYYY-MM-DD date subfolders) and read document.json records from disk.
  */
 const read_folder_document_entries = async () => {
   await ensure_storage_structure();
   const entries = [];
+
+  const try_push_doc_dir = async (doc_dir, category_item) => {
+    const doc_json_path = ensure_inside_root(path.join(doc_dir, "document.json"));
+    if (!(await path_exists(doc_json_path))) {
+      return;
+    }
+    try {
+      const raw_text = await fs.readFile(doc_json_path, "utf8");
+      const parsed_doc = JSON.parse(raw_text);
+      if (!parsed_doc?.document_id) {
+        return;
+      }
+      const alert_meta = compute_return_alert({
+        ...parsed_doc,
+        category_key: parsed_doc.category_key || category_item.category_key,
+      });
+      entries.push({
+        doc_dir,
+        category_item,
+        document: {
+          ...parsed_doc,
+          category_key: parsed_doc.category_key || category_item.category_key,
+          category_name: parsed_doc.category_name || category_item.category_name,
+          folder_name: category_item.folder_name,
+          storage_path: doc_dir,
+          return_alert: alert_meta.return_alert,
+          days_to_return: alert_meta.days_to_return,
+        },
+      });
+    } catch (error_data) {
+      console.warn("[storage] skipping unreadable document.json:", doc_json_path, error_data.message);
+    }
+  };
 
   for (const category_item of STORAGE_CATEGORIES) {
     const category_dir = ensure_inside_root(path.join(STORAGE_ROOT, category_item.folder_name));
@@ -325,36 +463,16 @@ const read_folder_document_entries = async () => {
       if (!dir_entry.isDirectory()) {
         continue;
       }
-      const doc_dir = ensure_inside_root(path.join(category_dir, dir_entry.name));
-      const doc_json_path = ensure_inside_root(path.join(doc_dir, "document.json"));
-      if (!(await path_exists(doc_json_path))) {
-        continue;
-      }
-      try {
-        const raw_text = await fs.readFile(doc_json_path, "utf8");
-        const parsed_doc = JSON.parse(raw_text);
-        if (!parsed_doc?.document_id) {
-          continue;
+      const candidate_dir = ensure_inside_root(path.join(category_dir, dir_entry.name));
+      if (is_date_folder_name(dir_entry.name)) {
+        const dated_items = await fs.readdir(candidate_dir, { withFileTypes: true }).catch(() => []);
+        for (const sub_entry of dated_items) {
+          if (!sub_entry.isDirectory()) continue;
+          const dated_doc_dir = ensure_inside_root(path.join(candidate_dir, sub_entry.name));
+          await try_push_doc_dir(dated_doc_dir, category_item);
         }
-        const alert_meta = compute_return_alert({
-          ...parsed_doc,
-          category_key: parsed_doc.category_key || category_item.category_key,
-        });
-        entries.push({
-          doc_dir,
-          category_item,
-          document: {
-            ...parsed_doc,
-            category_key: parsed_doc.category_key || category_item.category_key,
-            category_name: parsed_doc.category_name || category_item.category_name,
-            folder_name: category_item.folder_name,
-            storage_path: doc_dir,
-            return_alert: alert_meta.return_alert,
-            days_to_return: alert_meta.days_to_return,
-          },
-        });
-      } catch (error_data) {
-        console.warn("[storage] skipping unreadable document.json:", doc_json_path, error_data.message);
+      } else {
+        await try_push_doc_dir(candidate_dir, category_item);
       }
     }
   }
@@ -676,6 +794,7 @@ const CATEGORY_REF_PREFIX = {
   returnable_gate_pass: "RGP",
   egg_purchasing: "EGI",
   material_outwards_non_returnable: "NRGP",
+  eway_bill: "EWB",
   manual_entries: "MAN",
 };
 
@@ -727,9 +846,10 @@ const save_document_unlocked = async (document_payload = {}) => {
   }
 
   const reference_number = raw_ref;
+  const date_folder = get_local_date_folder(document_payload.scan_date);
   const folder_label = `${sanitize_segment(reference_number, "DOC")}__${document_id}`;
   const category_dir = ensure_inside_root(path.join(STORAGE_ROOT, category_item.folder_name));
-  const doc_dir = ensure_inside_root(path.join(category_dir, folder_label));
+  const doc_dir = ensure_inside_root(path.join(category_dir, date_folder, folder_label));
 
   const mode = get_storage_mode();
   const should_write_folder_json = mode === "both" || mode === "folder";
@@ -741,6 +861,13 @@ const save_document_unlocked = async (document_payload = {}) => {
     await fs.mkdir(doc_dir, { recursive: true });
   }
   const pages_meta = await write_page_files(doc_dir, incoming_pages);
+  const date_copy_dir = await save_date_wise_copies({
+    date_folder,
+    category_item,
+    reference_number,
+    doc_dir,
+    pages_meta,
+  });
 
   // Keep workflow_data and ocr_json aligned if backend assigned a fresh sequential ID
   const synced_workflow_data =
@@ -825,6 +952,8 @@ const save_document_unlocked = async (document_payload = {}) => {
     ocr_engine_version: document_payload.ocr_engine_version || "",
     recognition_version: document_payload.recognition_version || "",
     pages_meta,
+    date_folder,
+    date_copy_path: date_copy_dir,
     storage_path: doc_dir,
     audit_history: Array.isArray(document_payload.audit_history) && document_payload.audit_history.length
       ? document_payload.audit_history
@@ -885,8 +1014,12 @@ const update_document_unlocked = async (document_id, update_payload = {}) => {
     : existing_entry.category_item;
 
   if (requested_category.category_key !== existing_entry.category_item.category_key) {
+    const parent_name = path.basename(path.dirname(existing_entry.doc_dir));
+    const date_segment = is_date_folder_name(parent_name)
+      ? parent_name
+      : get_local_date_folder(existing_doc.scan_date);
     const target_category_dir = ensure_inside_root(
-      path.join(STORAGE_ROOT, requested_category.folder_name)
+      path.join(STORAGE_ROOT, requested_category.folder_name, date_segment)
     );
     const next_dir = ensure_inside_root(
       path.join(target_category_dir, path.basename(existing_entry.doc_dir))
@@ -919,7 +1052,7 @@ const update_document_unlocked = async (document_id, update_payload = {}) => {
   const should_write_sqlite = mode === "both" || mode === "sqlite";
   const should_write_mysql = mode === "mysql";
 
-  // Rewrite page files only when caller supplies image data URLs
+  // Rewrite page files only when caller supplies image/document data URLs
   let next_pages_meta = existing_doc.pages_meta || [];
   if (
     Array.isArray(update_payload.pages) &&
@@ -927,6 +1060,17 @@ const update_document_unlocked = async (document_id, update_payload = {}) => {
   ) {
     await fs.mkdir(target_doc_dir, { recursive: true });
     next_pages_meta = await write_page_files(target_doc_dir, update_payload.pages);
+    const parent_name = path.basename(path.dirname(target_doc_dir));
+    const date_folder = is_date_folder_name(parent_name)
+      ? parent_name
+      : existing_doc.date_folder || get_local_date_folder(existing_doc.scan_date);
+    await save_date_wise_copies({
+      date_folder,
+      category_item: requested_category,
+      reference_number: clean_payload.reference_number || existing_doc.reference_number,
+      doc_dir: target_doc_dir,
+      pages_meta: next_pages_meta,
+    });
   }
 
   const updated_record = {
@@ -1012,6 +1156,9 @@ const delete_document_unlocked = async (document_id) => {
   if (path.dirname(safe_dir).toLowerCase() === path.resolve(STORAGE_ROOT).toLowerCase()) {
     throw new Error("Refusing to delete category folder");
   }
+  if (is_date_folder_name(path.basename(safe_dir))) {
+    throw new Error("Refusing to delete date folder");
+  }
   if (await path_exists(safe_dir)) {
     await fs.rm(safe_dir, { recursive: true, force: true });
   }
@@ -1026,7 +1173,8 @@ const delete_document_unlocked = async (document_id) => {
 };
 
 /**
- * Auto-save a standalone scanned JPG image into <Category>\Scanned Images\ on D: drive
+ * Auto-save a standalone scanned/captured/uploaded image or document copy into
+ * <Category>\Scanned & Captured\<YYYY-MM-DD>\ and Date-Wise Copies\<YYYY-MM-DD>\<Category>\
  * (does not create a document.json, so listings and sequential auto-IDs stay clean).
  */
 export const save_standalone_scan_image = async ({
@@ -1034,29 +1182,46 @@ export const save_standalone_scan_image = async ({
   reference_number = "SCAN",
   image_url = "",
   page_number = 1,
+  original_name = "",
 } = {}) => {
   await ensure_storage_structure();
   const category_item = resolve_category(category_key);
-  const parsed = parse_data_url(image_url);
-  if (!parsed || !parsed.mime_type.startsWith("image/")) {
-    throw new Error("Invalid image data URL — expected image/jpeg");
+  const parsed = parse_data_url(image_url, original_name);
+  if (!parsed || parsed.file_ext === "bin") {
+    throw new Error("Unsupported image or document format");
   }
   const ext = parsed.file_ext === "jpeg" ? "jpg" : parsed.file_ext;
+  const is_image = parsed.mime_type.startsWith("image/");
   const safe_ref = sanitize_segment(reference_number, "SCAN");
   const safe_page = Math.max(1, Number(page_number) || 1);
+  const date_folder = get_local_date_folder();
   const scans_dir = ensure_inside_root(
-    path.join(STORAGE_ROOT, category_item.folder_name, "Scanned Images")
+    path.join(STORAGE_ROOT, category_item.folder_name, "Scanned & Captured", date_folder)
+  );
+  const date_copy_dir = ensure_inside_root(
+    path.join(STORAGE_ROOT, "Date-Wise Copies", date_folder, category_item.folder_name)
   );
   await fs.mkdir(scans_dir, { recursive: true });
-  const file_name = `${safe_ref}_page_${safe_page}_${Date.now()}.${ext}`;
+  await fs.mkdir(date_copy_dir, { recursive: true });
+
+  const base_label =
+    !is_image && original_name
+      ? sanitize_segment(path.basename(original_name, path.extname(original_name)), `doc_${safe_page}`)
+      : `page_${safe_page}`;
+  const file_name = `${safe_ref}_${base_label}_${Date.now()}.${ext}`;
   const file_path = ensure_inside_root(path.join(scans_dir, file_name));
   const temp_path = `${file_path}.tmp`;
   await fs.writeFile(temp_path, parsed.image_buffer);
   await fs.rename(temp_path, file_path);
 
+  const copy_path = ensure_inside_root(path.join(date_copy_dir, file_name));
+  await fs.copyFile(file_path, copy_path);
+
   return {
     file_name,
     file_path,
+    copy_path,
+    date_folder,
     folder_path: scans_dir,
     category_key: category_item.category_key,
     category_name: category_item.category_name,

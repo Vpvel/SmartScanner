@@ -4,6 +4,7 @@
  */
 import { NavLink } from "react-router-dom";
 import {
+  Camera,
   LayoutDashboard,
   ScanLine,
   Layers,
@@ -15,21 +16,27 @@ import {
   Settings,
   Scan,
 } from "lucide-react";
+import { useAppContext } from "../../context/AppContext";
 
 // Navigation items mapped to routes and icons
 const navigation_items = [
   { path_url: "/", label_text: "Dashboard", icon: LayoutDashboard },
   { path_url: "/new-scan", label_text: "New Scan", icon: ScanLine },
+  { path_url: "/ocr-camera-capture", label_text: "OCR Camera Capture", icon: Camera },
   { path_url: "/batch-scanning", label_text: "Batch Scanning", icon: Layers },
   { path_url: "/ocr-processing", label_text: "OCR Processing", icon: FileSearch },
   { path_url: "/document-library", label_text: "Document Library", icon: Library },
   { path_url: "/manual-entry", label_text: "Manual Entry", icon: FilePenLine },
   { path_url: "/validation-queue", label_text: "Validation Queue", icon: ClipboardCheck },
-  { path_url: "/reports", label_text: "Reports & Analytics", icon: BarChart3 },
-  { path_url: "/settings", label_text: "Settings", icon: Settings },
+  { path_url: "/reports", label_text: "Reports & Analytics", icon: BarChart3, hide_for_gate: true },
+  { path_url: "/settings", label_text: "Settings", icon: Settings, hide_for_gate: true },
 ];
 
 export default function Sidebar({ is_open, on_close }) {
+  const { is_gate_security } = useAppContext();
+  const visible_nav_items = is_gate_security
+    ? navigation_items.filter((item) => !item.hide_for_gate)
+    : navigation_items;
   return (
     <>
       {/* Mobile backdrop */}
@@ -64,7 +71,7 @@ export default function Sidebar({ is_open, on_close }) {
 
         {/* Navigation links */}
         <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {navigation_items.map((nav_item) => {
+          {visible_nav_items.map((nav_item) => {
             const IconComponent = nav_item.icon;
             return (
               <NavLink

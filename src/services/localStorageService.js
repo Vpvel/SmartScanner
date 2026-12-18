@@ -5,9 +5,9 @@
  */
 import axios from "axios";
 import { watch_session } from "./authService";
-import { logError, logInfo } from "../utils/common";
+import { logError, logInfo, resolve_scanner_bridge_url } from "../utils/common";
 
-const scanner_bridge_url = import.meta.env.VITE_SCANNER_BRIDGE_URL || "http://localhost:3920";
+const scanner_bridge_url = resolve_scanner_bridge_url();
 
 const storage_client = watch_session(axios.create({
   baseURL: scanner_bridge_url,
@@ -97,12 +97,14 @@ export const save_local_image = async ({
   reference_number = "SCAN",
   image_url,
   page_number = 1,
+  original_name = "",
 }) => {
   const response_data = await storage_client.post("/storage/save-image", {
     category_key,
     reference_number,
     image_url,
     page_number,
+    original_name,
   });
   logInfo("Auto-saved scanned image locally", {
     file_path: response_data.data?.file_path,

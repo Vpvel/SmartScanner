@@ -48,7 +48,9 @@ export default function Login() {
       return;
     }
 
-    show_toast("Signed in as Administrator", "success");
+    const role_label =
+      result.user?.role === "gate_security" ? "Gate Security" : "Administrator";
+    show_toast(`Signed in as ${result.user?.display_name || trimmed_user} (${role_label})`, "success");
     navigate_to(redirect_target, { replace: true });
   };
 
@@ -97,7 +99,7 @@ export default function Login() {
             </p>
             <h2 className="mt-1 text-2xl font-semibold text-slate-900">Welcome back</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Sign in with your administrator credentials to access the workspace.
+              Sign in with your Administrator or Gate Security credentials.
             </p>
           </div>
 

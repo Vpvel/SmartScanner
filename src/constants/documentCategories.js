@@ -43,6 +43,13 @@ export const DOCUMENT_CATEGORIES = [
     default_department: "Dispatch / Outward",
   },
   {
+    category_key: "eway_bill",
+    category_name: "E-Way Bills",
+    folder_name: "E-Way Bills",
+    description_text: "GST E-Way Bills, transporter slips, HSN & consignment details",
+    default_department: "Accounts / Logistics",
+  },
+  {
     category_key: "manual_entries",
     category_name: "Manual Entries",
     folder_name: "Manual Entries",
@@ -59,10 +66,17 @@ export const get_category_meta = (category_key) =>
   DOCUMENT_CATEGORIES[0];
 
 /**
- * Build the expected local Windows folder path for a category.
+ * Build the expected local Windows folder path for a category (with optional YYYY-MM-DD subfolder).
  */
-export const get_category_folder_path = (category_key, storage_root = LOCAL_STORAGE_ROOT) => {
+export const get_category_folder_path = (
+  category_key,
+  storage_root = LOCAL_STORAGE_ROOT,
+  date_folder = ""
+) => {
   const category_meta = get_category_meta(category_key);
   const trimmed_root = String(storage_root || LOCAL_STORAGE_ROOT).replace(/[\\/]+$/, "");
-  return `${trimmed_root}\\${category_meta.folder_name}`;
+  const clean_date = String(date_folder || "").trim();
+  return clean_date
+    ? `${trimmed_root}\\${category_meta.folder_name}\\${clean_date}`
+    : `${trimmed_root}\\${category_meta.folder_name}`;
 };

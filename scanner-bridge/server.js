@@ -33,18 +33,24 @@ import {
   update_mysql_config,
 } from "./mysqlStore.js";
 import {
+  authenticate_sqlite_user,
+  create_sqlite_user,
+  delete_sqlite_user,
   get_app_setting,
   get_sqlite_status,
   init_sqlite_store,
+  list_sqlite_users,
   prepare_sqlite_backup,
   set_app_setting,
   set_storage_mode,
+  update_sqlite_user,
 } from "./sqliteStore.js";
 import {
   handle_login,
   handle_logout,
   handle_session,
   is_auth_required,
+  require_admin,
   require_login,
 } from "./auth.js";
 import {
@@ -83,6 +89,16 @@ app.use((request, response, next) =>
 
 // Allow larger multi-page base64 scan payloads when saving to D: drive
 app.use(express.json({ limit: "50mb" }));
+
+// Settings and user management are for Administrators only
+app.use("/storage/users", require_admin);
+app.use(
+  ["/storage/settings", "/storage/mysql", "/storage/sqlite", "/mail/config", "/ocr/unlimited/config"],
+  (request, response, next) =>
+    request.method === "GET" && request.path !== "/export"
+      ? next()
+      : require_admin(request, response, next)
+);
 
 /**
  * Run a PowerShell script and capture stdout/stderr.
@@ -293,6 +309,73 @@ app.post("/storage/open-folder", async (request, response) => {
   } catch (error_data) {
     console.error("[storage] open folder failed", error_data.message);
     response.status(500).json({ error_message: error_data.message });
+  }
+});
+
+// ---- Admin & Gate Security user management routes ----
+
+app.get("/storage/users", (_request, response) => {
+  try {
+    const users = list_sqlite_users();
+    response.json({ users });
+  } catch (error_data) {
+    console.error("[users] list failed", error_data.message);
+    response.status(500).json({ error_message: error_data.message });
+  }
+});
+
+app.post("/storage/users", (request, response) => {
+  try {
+    const created = create_sqlite_user(request.body || {});
+    console.log("[users] created", created.user.username, `(${created.user.role})`);
+    response.status(201).json(created);
+  } catch (error_data) {
+    console.error("[users] create failed", error_data.message);
+    response.status(400).json({ error_message: error_data.message });
+  }
+});
+
+app.put("/storage/users/:user_id", (request, response) => {
+  try {
+    const updated = update_sqlite_user(request.params.user_id, request.body || {});
+    if (!updated) {
+      response.status(404).json({ error_message: "User not found" });
+      return;
+    }
+    console.log("[users] updated", updated.user.username);
+    response.json(updated);
+  } catch (error_data) {
+    console.error("[users] update failed", error_data.message);
+    response.status(400).json({ error_message: error_data.message });
+  }
+});
+
+app.delete("/storage/users/:user_id", (request, response) => {
+  try {
+    const deleted = delete_sqlite_user(request.params.user_id);
+    if (!deleted) {
+      response.status(404).json({ error_message: "User not found" });
+      return;
+    }
+    response.json({ deleted: true, user_id: request.params.user_id });
+  } catch (error_data) {
+    console.error("[users] delete failed", error_data.message);
+    response.status(400).json({ error_message: error_data.message });
+  }
+});
+
+app.post("/storage/users/authenticate", (request, response) => {
+  try {
+    const { username = "", password = "" } = request.body || {};
+    const result = authenticate_sqlite_user(username, password);
+    if (!result.ok) {
+      response.status(401).json(result);
+      return;
+    }
+    response.json(result);
+  } catch (error_data) {
+    console.error("[users] auth failed", error_data.message);
+    response.status(500).json({ ok: false, error_message: error_data.message });
   }
 });
 

@@ -37,6 +37,7 @@ export default function MaterialInwardForm({
   on_pages_change,
   on_attachment_error,
   scan_context = null,
+  hide_attachments = false,
 }) {
   const items = Array.isArray(form_data.materials) && form_data.materials.length > 0
     ? form_data.materials
@@ -163,7 +164,7 @@ export default function MaterialInwardForm({
                   type="button"
                   disabled={is_generating_sge}
                   onClick={on_generate_gate_entry_no}
-                  className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                  className="inline-flex h-11 shrink-0 items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 sm:h-10"
                   title="Auto-generate next sequential Gate Entry No. (SGE-xxxx)"
                 >
                   <RefreshCw size={13} className={is_generating_sge ? "animate-spin" : ""} />
@@ -560,7 +561,7 @@ export default function MaterialInwardForm({
             <textarea
               id="mi-notes"
               rows={2}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 sm:text-sm"
               placeholder="Quality check remarks, shortage/damage notes"
               value={form_data.notes || ""}
               onChange={(event) => set_field("notes", event.target.value)}
@@ -569,13 +570,15 @@ export default function MaterialInwardForm({
         </div>
       </div>
 
-      <AttachmentPicker
-        label_text="Upload DC / Invoice copy (optional)"
-        pages={pages}
-        on_change={on_pages_change}
-        on_error={on_attachment_error}
-        scan_context={scan_context}
-      />
+      {!hide_attachments ? (
+        <AttachmentPicker
+          label_text="Upload DC / Invoice copy (optional)"
+          pages={pages}
+          on_change={on_pages_change}
+          on_error={on_attachment_error}
+          scan_context={scan_context}
+        />
+      ) : null}
     </div>
   );
 }

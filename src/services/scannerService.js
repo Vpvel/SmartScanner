@@ -7,10 +7,10 @@ import axios from "axios";
 import { watch_session } from "./authService";
 import { api_client, should_use_mock_api } from "./api";
 import { mock_detect_scanners, mock_initiate_scan } from "./mock/mockAdapters";
-import { logInfo, logError } from "../utils/common";
+import { logInfo, logError, resolve_scanner_bridge_url } from "../utils/common";
 
 // Local scanner bridge base URL (never assume browser TWAIN access)
-const scanner_bridge_url = import.meta.env.VITE_SCANNER_BRIDGE_URL || "http://localhost:3920";
+const scanner_bridge_url = resolve_scanner_bridge_url();
 
 // Bridge client — long timeout for flatbed LiDE 300 passes
 const bridge_client = watch_session(axios.create({

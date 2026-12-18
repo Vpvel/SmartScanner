@@ -22,6 +22,30 @@ import {
   mock_get_validation_queue,
 } from "./mock/mockAdapters";
 import { download_text_file, logError, logInfo } from "../utils/common";
+import {
+  delete_firestore_document,
+  is_firebase_sync_enabled,
+  sync_document_to_firestore,
+} from "./firebaseCloudService";
+import { dispatch_fcm_dashboard_alert } from "./fcmService";
+
+export const sync_to_firebase_non_blocking = (saved_record, raw_pages = []) => {
+  if (!is_firebase_sync_enabled() || !saved_record?.document_id) {
+    return;
+  }
+  sync_document_to_firestore(saved_record, raw_pages)
+    .then((res) => {
+      if (res?.fcm_event) {
+        dispatch_fcm_dashboard_alert(res.fcm_event);
+      }
+    })
+    .catch((err) => {
+      logError("Background Firebase sync failed", {
+        document_id: saved_record.document_id,
+        error_message: err?.message,
+      });
+    });
+};
 
 /**
  * Search documents with optional filters (local D-drive first).
@@ -66,8 +90,9 @@ export const get_document_by_id = async (document_id) => {
  * Persist a newly scanned document or manual entry to D: drive.
  */
 export const save_document = async (document_payload) => {
+  let saved_record;
   try {
-    return await save_local_document(document_payload);
+    saved_record = await save_local_document(document_payload);
   } catch (error_data) {
     if (!is_bridge_unreachable_error(error_data)) {
       logError("Local storage save failed", { error_message: error_data.message });
@@ -75,38 +100,55 @@ export const save_document = async (document_payload) => {
     }
     if (should_use_mock_api()) {
       const saved = await mock_save_document(document_payload);
-      return { ...saved, using_mock: true };
+      saved_record = { ...saved, using_mock: true };
+    } else {
+      const response_data = await api_client.post("/documents", document_payload);
+      saved_record = response_data.data;
     }
-    const response_data = await api_client.post("/documents", document_payload);
-    return response_data.data;
   }
+  sync_to_firebase_non_blocking(
+    saved_record,
+    document_payload?.pages || saved_record?.pages || []
+  );
+  return saved_record;
 };
 
 /**
  * Update extracted OCR fields / JSON after manual correction.
  */
 export const update_extracted_fields = async (document_id, field_values) => {
+  let updated_record;
   try {
-    return await update_local_document(document_id, field_values);
+    updated_record = await update_local_document(document_id, field_values);
   } catch (error_data) {
     if (!is_bridge_unreachable_error(error_data)) {
       logError("Local storage field update failed", { error_message: error_data.message });
       throw error_data;
     }
     if (should_use_mock_api()) {
-      return mock_update_extracted_fields(document_id, field_values);
+      updated_record = await mock_update_extracted_fields(document_id, field_values);
+    } else {
+      const response_data = await api_client.patch(
+        `/documents/${document_id}/fields`,
+        field_values
+      );
+      updated_record = response_data.data;
     }
-    const response_data = await api_client.patch(`/documents/${document_id}/fields`, field_values);
-    return response_data.data;
   }
+  sync_to_firebase_non_blocking(
+    updated_record,
+    field_values?.pages || updated_record?.pages || []
+  );
+  return updated_record;
 };
 
 /**
  * Update plain OCR text after reviewer edits.
  */
 export const update_extracted_text = async (document_id, extracted_text) => {
+  let updated_record;
   try {
-    return await update_local_document(document_id, {
+    updated_record = await update_local_document(document_id, {
       __extracted_text: extracted_text,
     });
   } catch (error_data) {
@@ -115,28 +157,32 @@ export const update_extracted_text = async (document_id, extracted_text) => {
       throw error_data;
     }
     if (should_use_mock_api()) {
-      return mock_update_extracted_fields(document_id, {
+      updated_record = await mock_update_extracted_fields(document_id, {
         __extracted_text: extracted_text,
       });
+    } else {
+      const response_data = await api_client.patch(`/documents/${document_id}/text`, {
+        extracted_text,
+      });
+      updated_record = response_data.data;
     }
-    const response_data = await api_client.patch(`/documents/${document_id}/text`, {
-      extracted_text,
-    });
-    return response_data.data;
   }
+  sync_to_firebase_non_blocking(updated_record, []);
+  return updated_record;
 };
 
 /**
  * Approve or reject a document in the validation queue.
  */
 export const set_document_review_status = async (document_id, review_status, review_notes = "") => {
+  let updated_record;
   try {
     const existing_doc = await get_local_document(document_id);
     const next_errors =
       review_status === "rejected" && review_notes
         ? [review_notes]
         : existing_doc.validation_errors || [];
-    return await update_local_document(document_id, {
+    updated_record = await update_local_document(document_id, {
       processing_status: review_status,
       validation_errors: next_errors,
       audit_history: [
@@ -153,33 +199,47 @@ export const set_document_review_status = async (document_id, review_status, rev
       throw error_data;
     }
     if (should_use_mock_api()) {
-      return mock_set_review_status(document_id, review_status, review_notes);
+      updated_record = await mock_set_review_status(document_id, review_status, review_notes);
+    } else {
+      const response_data = await api_client.post(`/documents/${document_id}/review`, {
+        review_status,
+        review_notes,
+      });
+      updated_record = response_data.data;
     }
-    const response_data = await api_client.post(`/documents/${document_id}/review`, {
-      review_status,
-      review_notes,
-    });
-    return response_data.data;
   }
+  sync_to_firebase_non_blocking(updated_record);
+  return updated_record;
 };
 
 /**
  * Delete a document from local D-drive storage.
  */
 export const delete_document = async (document_id) => {
+  let delete_result;
   try {
-    return await delete_local_document(document_id);
+    delete_result = await delete_local_document(document_id);
   } catch (error_data) {
     if (!is_bridge_unreachable_error(error_data)) {
       logError("Local storage delete failed", { error_message: error_data.message });
       throw error_data;
     }
     if (should_use_mock_api()) {
-      return mock_delete_document(document_id);
+      delete_result = await mock_delete_document(document_id);
+    } else {
+      const response_data = await api_client.delete(`/documents/${document_id}`);
+      delete_result = response_data.data;
     }
-    const response_data = await api_client.delete(`/documents/${document_id}`);
-    return response_data.data;
   }
+  if (is_firebase_sync_enabled() && document_id) {
+    delete_firestore_document(document_id).catch((err) => {
+      logError("Background Firebase delete failed", {
+        document_id,
+        error_message: err?.message,
+      });
+    });
+  }
+  return delete_result;
 };
 
 /**
