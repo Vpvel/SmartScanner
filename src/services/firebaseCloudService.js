@@ -27,6 +27,7 @@ import {
   firebase_storage,
   is_firebase_configured,
 } from "./firebaseClient";
+import { list_local_documents } from "./localStorageService";
 
 const SYNC_PREF_KEY = "smartscanner_firebase_sync_enabled";
 const DOCS_COLLECTION = "smartscanner_documents";
@@ -359,6 +360,40 @@ export const upload_pages_to_firebase_storage = async (document_record = {}, raw
 };
 
 /**
+ * Merge Cloud Firestore and local D-drive records so Dashboard summary counts
+ * always include both local and cloud entries.
+ */
+const get_combined_local_and_cloud_docs = async (extra_doc = null, exclude_id = "") => {
+  const [cloud_docs_raw, local_res_raw] = await Promise.all([
+    list_firestore_documents().catch(() => []),
+    list_local_documents({}).catch(() => ({ documents: [] })),
+  ]);
+  const combined_by_id = new Map();
+  const candidates = [...cloud_docs_raw, ...(local_res_raw?.documents || [])];
+  if (extra_doc) {
+    candidates.push(extra_doc);
+  }
+  candidates.forEach((item) => {
+    if (!item?.document_id || item.document_id === exclude_id) return;
+    const prev = combined_by_id.get(item.document_id);
+    if (!prev) {
+      combined_by_id.set(item.document_id, item);
+      return;
+    }
+    const t_prev = new Date(prev.updated_at || prev.scan_date || 0).getTime();
+    const t_next = new Date(item.updated_at || item.scan_date || 0).getTime();
+    if (t_next >= t_prev) {
+      combined_by_id.set(item.document_id, {
+        ...prev,
+        ...item,
+        page_count: Math.max(Number(prev.page_count || 0), Number(item.page_count || 0)),
+      });
+    }
+  });
+  return Array.from(combined_by_id.values());
+};
+
+/**
  * Persist a document's metadata, workflow JSON, OCR JSON, Storage links,
  * live Dashboard counts, and an FCM notification outbox payload to Firestore.
  */
@@ -424,10 +459,10 @@ export const sync_document_to_firestore = async (document_record = {}, raw_pages
     merge: true,
   });
 
-  // Recompute and persist live Dashboard summary counts in Firestore
-  const all_cloud_docs = await list_firestore_documents().catch(() => [doc_payload]);
+  // Recompute and persist live Dashboard summary counts in Firestore (merging local + cloud)
+  const all_merged_docs = await get_combined_local_and_cloud_docs(doc_payload);
   const dashboard_summary = await sync_dashboard_summary_to_firestore(
-    all_cloud_docs.length > 0 ? all_cloud_docs : [doc_payload],
+    all_merged_docs.length > 0 ? all_merged_docs : [doc_payload],
     doc_payload
   );
 
@@ -503,8 +538,36 @@ export const delete_firestore_document = async (document_id) => {
     return false;
   }
   await deleteDoc(doc(firebase_db, DOCS_COLLECTION, document_id));
-  const remaining = await list_firestore_documents().catch(() => []);
-  await sync_dashboard_summary_to_firestore(remaining);
+  const remaining = await get_combined_local_and_cloud_docs(null, document_id);
+  const summary = await sync_dashboard_summary_to_firestore(remaining);
+
+  const event_id = `del_${document_id}_${Date.now()}`;
+  await setDoc(doc(firebase_db, FCM_OUTBOX_COLLECTION, event_id), {
+    event_id,
+    event_type: "document_deleted",
+    document_id,
+    dashboard_counts: summary
+      ? {
+          total_entries: summary.total_entries,
+          total_manual_entries: summary.total_manual_entries,
+          total_to_be_scanned: summary.total_to_be_scanned,
+          today_entries_count: summary.today_entries_count,
+          kpi_values: summary.kpi_values,
+          counts_by_category: summary.counts_by_category,
+          pending_scan_by_category: summary.pending_scan_by_category,
+        }
+      : null,
+    notification: {
+      title: "Entry Deleted · SmartScanner",
+      body: summary
+        ? `Total: ${summary.total_entries} · To Scan: ${summary.total_to_be_scanned}`
+        : "Document deleted",
+    },
+    status: "queued",
+    target_route: "/",
+    created_at: serverTimestamp(),
+  }).catch(() => {});
+
   return true;
 };
 
@@ -545,9 +608,9 @@ export const sync_all_documents_to_firestore = async (document_list = []) => {
       failed_count += 1;
     }
   }
-  const all_cloud_docs = await list_firestore_documents().catch(() => document_list);
+  const all_merged_docs = await get_combined_local_and_cloud_docs();
   const dashboard_summary = await sync_dashboard_summary_to_firestore(
-    all_cloud_docs.length > 0 ? all_cloud_docs : document_list
+    all_merged_docs.length > 0 ? all_merged_docs : document_list
   ).catch(() => null);
   return { synced_count, failed_count, dashboard_summary };
 };

@@ -228,7 +228,7 @@ const get_active_id_value = (workflow_key, form_data) => {
 export default function ManualEntry() {
   const navigate_to = useNavigate();
   const [search_params, set_search_params] = useSearchParams();
-  const { show_toast } = useAppContext();
+  const { show_toast, is_gate_security } = useAppContext();
 
   const initial_tab = useMemo(() => {
     const requested = search_params.get("tab") || "vehicle_entry";
@@ -1015,38 +1015,68 @@ export default function ManualEntry() {
                 <span className="font-mono text-lg font-bold tracking-tight text-slate-900">
                   {is_generating_id ? "Generating..." : active_id_value || "—"}
                 </span>
-                <Link
-                  to="/settings"
-                  className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100"
-                  title="Change local save mode in Settings"
-                >
-                  {save_mode_label}
-                </Link>
-                <Link
-                  to="/settings"
-                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset transition ${
-                    unlimited_status?.online
-                      ? "bg-indigo-50 text-indigo-700 ring-indigo-200 hover:bg-indigo-100"
-                      : "bg-amber-50 text-amber-800 ring-amber-200 hover:bg-amber-100"
-                  }`}
-                  title="Configure baidu/Unlimited-OCR server URL in Settings"
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      unlimited_status?.online ? "bg-emerald-500" : "bg-amber-500"
-                    }`}
-                  />
-                  {unlimited_status?.online ? "Unlimited-OCR Online" : "Unlimited-OCR Offline"}
-                </Link>
-                {is_firebase_sync_enabled() ? (
+                {is_gate_security ? (
+                  <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    {save_mode_label}
+                  </span>
+                ) : (
                   <Link
                     to="/settings"
-                    className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200 hover:bg-indigo-100"
-                    title="View Firestore & FCM Dashboard count sync in Settings"
+                    className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200 hover:bg-emerald-100"
+                    title="Change local save mode in Settings"
                   >
-                    <Cloud size={11} />
-                    Firebase{cloud_summary ? ` (${cloud_summary.total_entries ?? 0})` : " Sync"}
+                    {save_mode_label}
                   </Link>
+                )}
+                {is_gate_security ? (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
+                      unlimited_status?.online
+                        ? "bg-indigo-50 text-indigo-700 ring-indigo-200"
+                        : "bg-amber-50 text-amber-800 ring-amber-200"
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        unlimited_status?.online ? "bg-emerald-500" : "bg-amber-500"
+                      }`}
+                    />
+                    {unlimited_status?.online ? "Unlimited-OCR Online" : "Unlimited-OCR Offline"}
+                  </span>
+                ) : (
+                  <Link
+                    to="/settings"
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset transition ${
+                      unlimited_status?.online
+                        ? "bg-indigo-50 text-indigo-700 ring-indigo-200 hover:bg-indigo-100"
+                        : "bg-amber-50 text-amber-800 ring-amber-200 hover:bg-amber-100"
+                    }`}
+                    title="Configure baidu/Unlimited-OCR server URL in Settings"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        unlimited_status?.online ? "bg-emerald-500" : "bg-amber-500"
+                      }`}
+                    />
+                    {unlimited_status?.online ? "Unlimited-OCR Online" : "Unlimited-OCR Offline"}
+                  </Link>
+                )}
+                {is_firebase_sync_enabled() ? (
+                  is_gate_security ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                      <Cloud size={11} />
+                      Firebase{cloud_summary ? ` (${cloud_summary.total_entries ?? 0})` : " Sync"}
+                    </span>
+                  ) : (
+                    <Link
+                      to="/settings"
+                      className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200 hover:bg-indigo-100"
+                      title="View Firestore & FCM Dashboard count sync in Settings"
+                    >
+                      <Cloud size={11} />
+                      Firebase{cloud_summary ? ` (${cloud_summary.total_entries ?? 0})` : " Sync"}
+                    </Link>
+                  )
                 ) : null}
               </div>
               <p className="mt-1 break-all font-mono text-[11px] text-slate-500">

@@ -23,6 +23,7 @@ import {
 } from "../utils/dynamicFieldExtractor";
 import { prepare_fast_ocr_image } from "../utils/imageHelpers";
 import { logError, logInfo } from "../utils/common";
+import { sync_to_firebase_non_blocking } from "./documentService";
 
 // Socket URL for live OCR progress when a real backend is present
 const socket_url = import.meta.env.VITE_SOCKET_URL || "http://localhost:4000";
@@ -419,17 +420,20 @@ export const process_document_ocr = async (document_id, on_progress, options = {
 
   try {
     const ocr_result = await run_ocr_on_document(source_document, on_progress, engine_name);
+    let updated_record;
     if (storage_mode === "local") {
-      return await update_local_document(document_id, ocr_result);
+      updated_record = await update_local_document(document_id, ocr_result);
+    } else if (storage_mode === "mock") {
+      updated_record = await mock_update_document_ocr_result(document_id, ocr_result);
+    } else {
+      const response_data = await api_client.post(`/ocr/process`, {
+        document_id,
+        ocr_result,
+      });
+      updated_record = response_data.data;
     }
-    if (storage_mode === "mock") {
-      return mock_update_document_ocr_result(document_id, ocr_result);
-    }
-    const response_data = await api_client.post(`/ocr/process`, {
-      document_id,
-      ocr_result,
-    });
-    return response_data.data;
+    sync_to_firebase_non_blocking(updated_record, []);
+    return updated_record;
   } catch (error_data) {
     logError("OCR processing failed", {
       error_message: error_data.message,

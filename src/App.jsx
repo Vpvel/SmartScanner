@@ -30,6 +30,14 @@ function ProtectedAppLayout() {
   return <AppLayout />;
 }
 
+function RestrictGateUserRoute({ children }) {
+  const { is_gate_security } = useAppContext();
+  if (is_gate_security) {
+    return <Navigate to="/" replace />;
+  }
+  return children;
+}
+
 export default function App() {
   return (
     <AppProvider>
@@ -46,8 +54,22 @@ export default function App() {
             <Route path="document-library" element={<DocumentLibrary />} />
             <Route path="manual-entry" element={<ManualEntry />} />
             <Route path="validation-queue" element={<ValidationQueue />} />
-            <Route path="reports" element={<Reports />} />
-            <Route path="settings" element={<Settings />} />
+            <Route
+              path="reports"
+              element={
+                <RestrictGateUserRoute>
+                  <Reports />
+                </RestrictGateUserRoute>
+              }
+            />
+            <Route
+              path="settings"
+              element={
+                <RestrictGateUserRoute>
+                  <Settings />
+                </RestrictGateUserRoute>
+              }
+            />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>
         </Routes>

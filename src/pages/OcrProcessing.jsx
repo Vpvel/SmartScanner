@@ -61,7 +61,7 @@ const ALLOWED_ENGINES = new Set(["tesseract", "smoldocling", "unlimited_ocr"]);
 export default function OcrProcessing() {
   const navigate_to = useNavigate();
   const [search_params] = useSearchParams();
-  const { show_toast } = useAppContext();
+  const { show_toast, is_gate_security } = useAppContext();
   const requested_doc_id = search_params.get("doc_id") || "";
   const requested_engine_raw = String(search_params.get("engine") || "").toLowerCase();
   const requested_engine = ALLOWED_ENGINES.has(requested_engine_raw)
@@ -315,10 +315,16 @@ export default function OcrProcessing() {
                 <span>Unlimited-OCR online ({unlimited_status.endpoint_url})</span>
               ) : (
                 <span>
-                  Unlimited-OCR server offline —{" "}
-                  <Link to="/settings" className="underline hover:text-slate-900">
-                    configure URL in Settings
-                  </Link>
+                  Unlimited-OCR server offline
+                  {!is_gate_security ? (
+                    <>
+                      {" "}
+                      —{" "}
+                      <Link to="/settings" className="underline hover:text-slate-900">
+                        configure URL in Settings
+                      </Link>
+                    </>
+                  ) : null}
                 </span>
               )}
             </p>

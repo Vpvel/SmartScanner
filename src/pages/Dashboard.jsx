@@ -112,7 +112,7 @@ const format_short_date = (iso_date) => {
 };
 
 export default function Dashboard() {
-  const { show_toast } = useAppContext();
+  const { show_toast, is_gate_security } = useAppContext();
   const [is_loading, set_is_loading] = useState(true);
   const [entry_list, set_entry_list] = useState([]);
   const [storage_root, set_storage_root] = useState(LOCAL_STORAGE_ROOT);
@@ -339,9 +339,11 @@ export default function Dashboard() {
               · To Scan: <strong>{cloud_summary?.total_to_be_scanned ?? total_pending}</strong>
             </span>
           </div>
-          <Link to="/settings" className="font-semibold text-indigo-700 hover:underline">
-            Firestore & FCM Settings →
-          </Link>
+          {!is_gate_security ? (
+            <Link to="/settings" className="font-semibold text-indigo-700 hover:underline">
+              Firestore & FCM Settings →
+            </Link>
+          ) : null}
         </section>
       ) : null}
 
@@ -583,9 +585,11 @@ export default function Dashboard() {
           <Link to="/document-library" className="hover:text-slate-600">
             Full records in Document Library →
           </Link>
-          <Link to="/reports" className="hover:text-slate-600">
-            Charts in Reports →
-          </Link>
+          {!is_gate_security ? (
+            <Link to="/reports" className="hover:text-slate-600">
+              Charts in Reports →
+            </Link>
+          ) : null}
         </div>
       </div>
     </div>

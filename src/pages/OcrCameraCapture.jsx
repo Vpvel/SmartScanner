@@ -88,7 +88,7 @@ const fetch_next_ref_safe = async (prefix) => {
 
 export default function OcrCameraCapture() {
   const navigate_to = useNavigate();
-  const { show_toast } = useAppContext();
+  const { show_toast, is_gate_security } = useAppContext();
 
   const [captured_pages, set_captured_pages] = useState([]);
   const [active_page_idx, set_active_page_idx] = useState(0);
@@ -553,9 +553,11 @@ export default function OcrCameraCapture() {
               FCM Active
             </span>
           )}
-          <Link to="/settings" className="font-semibold text-indigo-700 hover:underline">
-            Settings →
-          </Link>
+          {!is_gate_security ? (
+            <Link to="/settings" className="font-semibold text-indigo-700 hover:underline">
+              Settings →
+            </Link>
+          ) : null}
         </div>
       </section>
 

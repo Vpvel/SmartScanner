@@ -29,7 +29,7 @@ import {
 } from "./firebaseCloudService";
 import { dispatch_fcm_dashboard_alert } from "./fcmService";
 
-const sync_to_firebase_non_blocking = (saved_record, raw_pages = []) => {
+export const sync_to_firebase_non_blocking = (saved_record, raw_pages = []) => {
   if (!is_firebase_sync_enabled() || !saved_record?.document_id) {
     return;
   }
@@ -146,8 +146,9 @@ export const update_extracted_fields = async (document_id, field_values) => {
  * Update plain OCR text after reviewer edits.
  */
 export const update_extracted_text = async (document_id, extracted_text) => {
+  let updated_record;
   try {
-    return await update_local_document(document_id, {
+    updated_record = await update_local_document(document_id, {
       __extracted_text: extracted_text,
     });
   } catch (error_data) {
@@ -156,15 +157,18 @@ export const update_extracted_text = async (document_id, extracted_text) => {
       throw error_data;
     }
     if (should_use_mock_api()) {
-      return mock_update_extracted_fields(document_id, {
+      updated_record = await mock_update_extracted_fields(document_id, {
         __extracted_text: extracted_text,
       });
+    } else {
+      const response_data = await api_client.patch(`/documents/${document_id}/text`, {
+        extracted_text,
+      });
+      updated_record = response_data.data;
     }
-    const response_data = await api_client.patch(`/documents/${document_id}/text`, {
-      extracted_text,
-    });
-    return response_data.data;
   }
+  sync_to_firebase_non_blocking(updated_record, []);
+  return updated_record;
 };
 
 /**
