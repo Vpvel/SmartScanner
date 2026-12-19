@@ -418,3 +418,96 @@ export const crop_image_region = async (image_url, crop_box) => {
     },
   };
 };
+
+const extract_base64_parts = (data_url = "") => {
+  const match = String(data_url || "").match(/^data:([^;]+);base64,(.+)$/i);
+  if (!match) return null;
+  return {
+    mime_type: match[1] || "application/octet-stream",
+    base64_data: match[2] || "",
+    data_url: String(data_url),
+  };
+};
+
+/**
+ * Prepare compact Base64 image payloads for direct storage inside Cloud Firestore & FCM.
+ * Enforces a safe total byte budget (< 1 MiB Firestore doc cap) by compressing raster images.
+ */
+export const prepare_firestore_base64_images = async (
+  raw_pages = [],
+  max_total_bytes = 680000
+) => {
+  if (!Array.isArray(raw_pages) || raw_pages.length === 0) {
+    return [];
+  }
+
+  const results = [];
+  let running_bytes = 0;
+  const per_image_budget = Math.max(
+    90000,
+    Math.floor(max_total_bytes / Math.max(1, raw_pages.length))
+  );
+
+  for (let idx = 0; idx < raw_pages.length; idx += 1) {
+    const page_item = raw_pages[idx] || {};
+    const raw_url = String(page_item.image_url || page_item.image_base64_url || "");
+    if (!raw_url.startsWith("data:")) {
+      continue;
+    }
+
+    let final_url = raw_url;
+    const is_raster = /^data:image\//i.test(raw_url);
+    if (is_raster) {
+      if (final_url.length > per_image_budget) {
+        final_url = await downscale_image_url(raw_url, 1000, 0.62, { force_jpeg: true });
+      }
+      if (final_url.length > per_image_budget) {
+        final_url = await downscale_image_url(raw_url, 720, 0.48, { force_jpeg: true });
+      }
+      if (final_url.length > per_image_budget) {
+        final_url = await downscale_image_url(raw_url, 520, 0.38, { force_jpeg: true });
+      }
+    }
+
+    const parts = extract_base64_parts(final_url);
+    if (!parts) continue;
+
+    const entry_bytes = parts.data_url.length;
+    if (running_bytes + entry_bytes > max_total_bytes) {
+      // One final tight attempt for raster images if budget is nearly full
+      if (is_raster) {
+        const tight_url = await downscale_image_url(raw_url, 400, 0.35, { force_jpeg: true });
+        const tight_parts = extract_base64_parts(tight_url);
+        if (tight_parts && running_bytes + tight_parts.data_url.length <= max_total_bytes) {
+          final_url = tight_url;
+        } else {
+          continue;
+        }
+      } else {
+        continue;
+      }
+    }
+
+    const final_parts = extract_base64_parts(final_url);
+    if (!final_parts) continue;
+    running_bytes += final_parts.data_url.length;
+
+    const raw_name =
+      page_item.file_name ||
+      page_item.original_name ||
+      `page_${idx + 1}.${final_parts.mime_type.includes("pdf") ? "pdf" : "jpg"}`;
+
+    results.push({
+      page_id: page_item.page_id || `PAGE_${idx + 1}`,
+      file_name: String(raw_name),
+      original_name: page_item.original_name || String(raw_name),
+      mime_type: final_parts.mime_type,
+      source: page_item.source || "upload",
+      base64_data: final_parts.base64_data,
+      image_base64_url: final_parts.data_url,
+      size_bytes: final_parts.data_url.length,
+    });
+  }
+
+  return results;
+};

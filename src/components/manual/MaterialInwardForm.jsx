@@ -14,6 +14,7 @@ import AttachmentPicker from "./AttachmentPicker";
 const create_material_row = () => ({
   row_id: create_opaque_id("mat"),
   material_name: "",
+  material_description: "",
   quantity: "",
   unit: "Nos",
   packages: "",
@@ -103,12 +104,25 @@ export default function MaterialInwardForm({
 
   return (
     <div className="space-y-5">
-      {/* Section 1: Reference & Document Details */}
+      {/* Section 1: Reference & Document Details (Material Inward Register) */}
       <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
         <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-600">
-          1. Reference & DC / Invoice Details
+          1. Material Inward Register &amp; DC / Invoice Details
         </p>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div>
+            <label htmlFor="mi-sl-no" className="mb-1 block text-xs font-medium text-slate-600">
+              Sl. No. (Register)
+            </label>
+            <input
+              id="mi-sl-no"
+              className={get_input_class(false, "font-mono")}
+              placeholder="e.g. 1141"
+              value={form_data.sl_no || ""}
+              onChange={(event) => set_field("sl_no", event.target.value)}
+            />
+          </div>
+
           <div>
             <label
               htmlFor="mi-inward-no"
@@ -138,9 +152,9 @@ export default function MaterialInwardForm({
               htmlFor="mi-gate-entry"
               className="mb-1 block text-xs font-medium text-slate-600"
             >
-              Gate Entry No. (Auto){" "}
+              Gate Entry No.{" "}
               <span className="font-normal text-slate-400">
-                {vehicle_entries.length > 0 ? "(auto or pick SGE)" : "(auto SGE-xxxx)"}
+                {vehicle_entries.length > 0 ? "(auto or pick SGE)" : "(SGE-xxxx)"}
               </span>
             </label>
             <div className="flex gap-2">
@@ -174,10 +188,7 @@ export default function MaterialInwardForm({
             </div>
             <datalist id="mi-sge-list">
               {vehicle_entries.map((entry_item) => (
-                <option
-                  key={entry_item.document_id}
-                  value={entry_item.reference_number}
-                >
+                <option key={entry_item.document_id} value={entry_item.reference_number}>
                   {entry_item.workflow_data?.vehicle_number || ""} ·{" "}
                   {entry_item.workflow_data?.driver_name || ""}
                 </option>
@@ -187,21 +198,42 @@ export default function MaterialInwardForm({
           </div>
 
           <div>
-            <label
-              htmlFor="mi-supplier"
-              className="mb-1 block text-xs font-medium text-slate-600"
-            >
-              Supplier Name <span className="text-rose-500">*</span>
+            <label htmlFor="mi-reg-date" className="mb-1 block text-xs font-medium text-slate-600">
+              Register Date
             </label>
             <input
-              id="mi-supplier"
-              data-field-key="supplier_name"
-              className={get_input_class(Boolean(errors.supplier_name))}
-              placeholder="Enter vendor / supplier name"
-              value={form_data.supplier_name || ""}
-              onChange={(event) => set_field("supplier_name", event.target.value)}
+              id="mi-reg-date"
+              type="date"
+              className={get_input_class(false)}
+              value={form_data.register_date || get_today_iso_date()}
+              onChange={(event) => set_field("register_date", event.target.value)}
             />
-            <FieldError message={errors.supplier_name} />
+          </div>
+
+          <div>
+            <label htmlFor="mi-in-time" className="mb-1 block text-xs font-medium text-slate-600">
+              In-Time
+            </label>
+            <input
+              id="mi-in-time"
+              type="time"
+              className={get_input_class(false)}
+              value={form_data.in_time || ""}
+              onChange={(event) => set_field("in_time", event.target.value)}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="mi-purchase-no" className="mb-1 block text-xs font-medium text-slate-600">
+              Purchase No. (PO)
+            </label>
+            <input
+              id="mi-purchase-no"
+              className={get_input_class(false, "font-mono uppercase")}
+              placeholder="e.g. PO-2026-041"
+              value={form_data.purchase_no || ""}
+              onChange={(event) => set_field("purchase_no", event.target.value.toUpperCase())}
+            />
           </div>
 
           <div>
@@ -215,7 +247,7 @@ export default function MaterialInwardForm({
               id="mi-dc-number"
               data-field-key="dc_invoice_number"
               className={get_input_class(Boolean(errors.dc_invoice_number))}
-              placeholder="e.g. INV-2026-105"
+              placeholder="e.g. 774 / INV-2026-105"
               value={form_data.dc_invoice_number || ""}
               onChange={(event) => set_field("dc_invoice_number", event.target.value)}
             />
@@ -246,7 +278,7 @@ export default function MaterialInwardForm({
               htmlFor="mi-status"
               className="mb-1 block text-xs font-medium text-slate-600"
             >
-              Stores Verification Status
+              Approved / Verification Status
             </label>
             <select
               id="mi-status"
@@ -256,32 +288,65 @@ export default function MaterialInwardForm({
               onChange={(event) => set_field("status", event.target.value)}
             >
               <option value="pending_verification">Pending Stores Verification</option>
-              <option value="verified">Verified & Receipt Confirmed</option>
-              <option value="closed">Closed (Exit Recorded)</option>
+              <option value="verified">Approved / Verified &amp; Receipt Confirmed</option>
+              <option value="closed">Closed (Out-Time Recorded)</option>
             </select>
           </div>
         </div>
       </div>
 
-      {/* Section 2: Transport & Vehicle */}
+      {/* Section 2: Sender Name & Address, Vehicle & Driver */}
       <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
         <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-600">
-          2. Vehicle & Driver Details{" "}
-          <span className="font-normal normal-case text-slate-400">(optional)</span>
+          2. Material Sender&apos;s Name, Address &amp; Vehicle No.
         </p>
         <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="mi-supplier"
+              className="mb-1 block text-xs font-medium text-slate-600"
+            >
+              Sender&apos;s / Supplier Name <span className="text-rose-500">*</span>
+            </label>
+            <input
+              id="mi-supplier"
+              data-field-key="supplier_name"
+              className={get_input_class(Boolean(errors.supplier_name))}
+              placeholder="e.g. GNG Cartons Pvt Ltd"
+              value={form_data.supplier_name || ""}
+              onChange={(event) => set_field("supplier_name", event.target.value)}
+            />
+            <FieldError message={errors.supplier_name} />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mi-sender-address"
+              className="mb-1 block text-xs font-medium text-slate-600"
+            >
+              Sender&apos;s Address / City
+            </label>
+            <input
+              id="mi-sender-address"
+              className={get_input_class(false)}
+              placeholder="e.g. Chennai / Erode"
+              value={form_data.sender_address || ""}
+              onChange={(event) => set_field("sender_address", event.target.value)}
+            />
+          </div>
+
           <div>
             <label
               htmlFor="mi-vehicle"
               className="mb-1 block text-xs font-medium text-slate-600"
             >
-              Vehicle Number
+              Vehicle No.
             </label>
             <input
               id="mi-vehicle"
               data-field-key="vehicle_number"
               className={get_input_class(Boolean(errors.vehicle_number), "uppercase")}
-              placeholder="e.g. TN 38 AB 1234"
+              placeholder="e.g. TN 16 K 3795"
               value={form_data.vehicle_number || ""}
               onChange={(event) =>
                 set_field("vehicle_number", event.target.value.toUpperCase())
@@ -499,10 +564,10 @@ export default function MaterialInwardForm({
         </div>
       </div>
 
-      {/* Section 4: Stores Verification, Exit Time & Attachment */}
+      {/* Section 4: Out-Time, Signatures, Remarks & Base64 Attachment */}
       <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
         <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-600">
-          4. Stores Verification & Exit
+          4. Out-Time, Signatures &amp; Remarks
         </p>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
@@ -510,7 +575,7 @@ export default function MaterialInwardForm({
               htmlFor="mi-verified-by"
               className="mb-1 block text-xs font-medium text-slate-600"
             >
-              Stores Verified By{" "}
+              Stores Verified / Approved By{" "}
               {is_verified_or_closed ? (
                 <span className="text-rose-500">*</span>
               ) : (
@@ -533,7 +598,7 @@ export default function MaterialInwardForm({
               htmlFor="mi-exit-time"
               className="mb-1 block text-xs font-medium text-slate-600"
             >
-              Exit Time{" "}
+              Out - Time{" "}
               {is_closed ? (
                 <span className="text-rose-500">*</span>
               ) : (
@@ -551,17 +616,64 @@ export default function MaterialInwardForm({
             <FieldError message={errors.exit_time} />
           </div>
 
-          <div className="sm:col-span-2">
+          <div>
+            <label
+              htmlFor="mi-driver-sign"
+              className="mb-1 block text-xs font-medium text-slate-600"
+            >
+              Signature of Driver (Name / Phone / Sign Ref)
+            </label>
+            <input
+              id="mi-driver-sign"
+              className={get_input_class(false)}
+              placeholder="e.g. Signed · 9500497810"
+              value={form_data.driver_signature || ""}
+              onChange={(event) => set_field("driver_signature", event.target.value)}
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mi-security-sign"
+              className="mb-1 block text-xs font-medium text-slate-600"
+            >
+              Signature of Security Guard
+            </label>
+            <input
+              id="mi-security-sign"
+              className={get_input_class(false)}
+              placeholder="Security guard name / initials"
+              value={form_data.security_signature || ""}
+              onChange={(event) => set_field("security_signature", event.target.value)}
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mi-remarks"
+              className="mb-1 block text-xs font-medium text-slate-600"
+            >
+              Register Remarks / Serial No.
+            </label>
+            <input
+              id="mi-remarks"
+              className={get_input_class(false)}
+              placeholder="e.g. 25000"
+              value={form_data.remarks || ""}
+              onChange={(event) => set_field("remarks", event.target.value)}
+            />
+          </div>
+
+          <div>
             <label
               htmlFor="mi-notes"
               className="mb-1 block text-xs font-medium text-slate-600"
             >
               Verification / Receipt Notes
             </label>
-            <textarea
+            <input
               id="mi-notes"
-              rows={2}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 sm:text-sm"
+              className={get_input_class(false)}
               placeholder="Quality check remarks, shortage/damage notes"
               value={form_data.notes || ""}
               onChange={(event) => set_field("notes", event.target.value)}
@@ -572,7 +684,7 @@ export default function MaterialInwardForm({
 
       {!hide_attachments ? (
         <AttachmentPicker
-          label_text="Upload DC / Invoice copy (optional)"
+          label_text="Upload Register / DC / Invoice Image (saves locally & Base64 to FCM)"
           pages={pages}
           on_change={on_pages_change}
           on_error={on_attachment_error}

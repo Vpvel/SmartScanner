@@ -11,6 +11,7 @@ import {
   FileSearch,
   Library,
   FilePenLine,
+  LayoutList,
   ClipboardCheck,
   BarChart3,
   Settings,
@@ -22,21 +23,22 @@ import { useAppContext } from "../../context/AppContext";
 const navigation_items = [
   { path_url: "/", label_text: "Dashboard", icon: LayoutDashboard },
   { path_url: "/new-scan", label_text: "New Scan", icon: ScanLine },
-  { path_url: "/ocr-camera-capture", label_text: "OCR Camera Capture", icon: Camera },
-  { path_url: "/batch-scanning", label_text: "Batch Scanning", icon: Layers },
-  { path_url: "/ocr-processing", label_text: "OCR Processing", icon: FileSearch },
-  { path_url: "/document-library", label_text: "Document Library", icon: Library },
-  { path_url: "/manual-entry", label_text: "Manual Entry", icon: FilePenLine },
-  { path_url: "/validation-queue", label_text: "Validation Queue", icon: ClipboardCheck },
+  { path_url: "/ocr-camera-capture", label_text: "OCR Camera Capture", icon: Camera, is_hidden: true },
+  { path_url: "/batch-scanning", label_text: "Batch Scanning", icon: Layers, is_hidden: true },
+  { path_url: "/ocr-processing", label_text: "OCR Processing", icon: FileSearch, is_hidden: true },
+  { path_url: "/document-library", label_text: "Document Library", icon: Library, is_hidden: true },
+  { path_url: "/manual-entry", label_text: "Manual Entry", icon: FilePenLine, is_hidden: true },
+  { path_url: "/sap-format", label_text: "Entry Screen", icon: LayoutList },
+  { path_url: "/validation-queue", label_text: "Validation Queue", icon: ClipboardCheck, is_hidden: true },
   { path_url: "/reports", label_text: "Reports & Analytics", icon: BarChart3, hide_for_gate: true },
   { path_url: "/settings", label_text: "Settings", icon: Settings, hide_for_gate: true },
 ];
 
 export default function Sidebar({ is_open, on_close }) {
   const { is_gate_security } = useAppContext();
-  const visible_nav_items = is_gate_security
-    ? navigation_items.filter((item) => !item.hide_for_gate)
-    : navigation_items;
+  const visible_nav_items = navigation_items.filter(
+    (item) => !item.is_hidden && (!is_gate_security || !item.hide_for_gate)
+  );
   return (
     <>
       {/* Mobile backdrop */}

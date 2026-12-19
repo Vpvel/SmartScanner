@@ -4,13 +4,14 @@
  * per category and a compact entry-only table (Ref, Category, Material/Entry,
  * Date, Scan Status) with 1-click Scan Now — without showing detailed records.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
   CheckCircle2,
   Cloud,
   Egg,
+  Eye,
   FilePenLine,
   FolderOpen,
   PackageCheck,
@@ -24,13 +25,17 @@ import PageHeader from "../components/common/PageHeader";
 import KpiCard from "../components/common/KpiCard";
 import LoadingSpinner from "../components/common/LoadingSpinner";
 import Button from "../components/common/Button";
+import FcmRecordDetailsModal from "../components/dashboard/FcmRecordDetailsModal";
 import { DOCUMENT_CATEGORIES, LOCAL_STORAGE_ROOT } from "../constants/documentCategories";
-import { search_documents } from "../services/documentService";
+import { get_document_by_id, search_documents } from "../services/documentService";
 import { get_dashboard_data } from "../services/reportService";
 import { open_local_folder } from "../services/localStorageService";
 import {
   compute_dashboard_metrics,
+  get_firestore_dashboard_summary,
+  get_firestore_document_by_id,
   is_firebase_sync_enabled,
+  list_fcm_outbox_events,
   list_firestore_documents,
   subscribe_firestore_documents,
   sync_all_documents_to_firestore,
@@ -125,6 +130,13 @@ export default function Dashboard() {
   const [search_text, set_search_text] = useState("");
   const [is_cloud_syncing, set_is_cloud_syncing] = useState(false);
   const [cloud_summary, set_cloud_summary] = useState(null);
+  const [fcm_outbox_events, set_fcm_outbox_events] = useState([]);
+
+  const [details_open, set_details_open] = useState(false);
+  const [details_loading, set_details_loading] = useState(false);
+  const [selected_record, set_selected_record] = useState(null);
+  const [selected_fcm_event, set_selected_fcm_event] = useState(null);
+  const table_section_ref = useRef(null);
   const firebase_enabled = is_firebase_sync_enabled();
 
   const apply_loaded_entries = (merged_docs, report_res = null) => {
@@ -141,14 +153,20 @@ export default function Dashboard() {
   const load_entries = async () => {
     set_is_loading(true);
     try {
-      const [docs_res, report_res, cloud_docs] = await Promise.all([
+      const [docs_res, report_res, cloud_docs, remote_summary, outbox_list] = await Promise.all([
         search_documents({}),
         get_dashboard_data().catch(() => null),
-        firebase_enabled ? list_firestore_documents().catch(() => []) : Promise.resolve([]),
+        firebase_enabled ? list_firestore_documents(500).catch(() => []) : Promise.resolve([]),
+        firebase_enabled ? get_firestore_dashboard_summary().catch(() => null) : Promise.resolve(null),
+        firebase_enabled ? list_fcm_outbox_events(50).catch(() => []) : Promise.resolve([]),
       ]);
       const merged_docs = merge_local_and_cloud_docs(docs_res.documents || [], cloud_docs);
       apply_loaded_entries(merged_docs, report_res);
       set_storage_root(docs_res.storage_root || report_res?.storage_root || LOCAL_STORAGE_ROOT);
+      set_fcm_outbox_events(outbox_list);
+      if (remote_summary) {
+        set_cloud_summary(remote_summary);
+      }
 
       if (firebase_enabled && merged_docs.length > 0) {
         sync_dashboard_summary_to_firestore(merged_docs)
@@ -162,6 +180,85 @@ export default function Dashboard() {
       show_toast("Failed to load entries to scan", "error");
     } finally {
       set_is_loading(false);
+    }
+  };
+
+  /**
+   * Fetch fresh records from Cloud Firestore and filter the Dashboard table to the
+   * clicked FCM count slice ("all" | "manual" | "pending_scan").
+   */
+  const handle_select_fcm_slice = async (next_mode, next_category = "") => {
+    set_view_mode(next_mode);
+    set_selected_category(next_category);
+    if (firebase_enabled) {
+      set_is_cloud_syncing(true);
+      try {
+        const [cloud_docs, outbox_list] = await Promise.all([
+          list_firestore_documents(500).catch(() => []),
+          list_fcm_outbox_events(50).catch(() => []),
+        ]);
+        if (cloud_docs.length > 0) {
+          const merged_docs = merge_local_and_cloud_docs(entry_list, cloud_docs);
+          apply_loaded_entries(merged_docs);
+        }
+        set_fcm_outbox_events(outbox_list);
+      } finally {
+        set_is_cloud_syncing(false);
+      }
+    }
+    table_section_ref.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  /**
+   * Open the FCM Record Details Modal and fetch full saved record data from Cloud Firestore
+   * (merging with local hydrated pages if available).
+   */
+  const handle_open_record_details = async (item_row) => {
+    if (!item_row?.document_id) return;
+    set_details_open(true);
+    set_details_loading(true);
+    set_selected_record(item_row);
+
+    const matched_outbox = fcm_outbox_events.find(
+      (ev) => ev.document_id === item_row.document_id
+    );
+    set_selected_fcm_event(matched_outbox || null);
+
+    try {
+      const [cloud_doc, local_doc, outbox_list] = await Promise.all([
+        firebase_enabled
+          ? get_firestore_document_by_id(item_row.document_id).catch(() => null)
+          : Promise.resolve(null),
+        get_document_by_id(item_row.document_id).catch(() => null),
+        firebase_enabled && !matched_outbox
+          ? list_fcm_outbox_events(50).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+      if (outbox_list.length > 0) {
+        set_fcm_outbox_events(outbox_list);
+        const found_ev = outbox_list.find((ev) => ev.document_id === item_row.document_id);
+        if (found_ev) set_selected_fcm_event(found_ev);
+      }
+
+      const resolved = cloud_doc
+        ? {
+            ...(local_doc || {}),
+            ...cloud_doc,
+            pages:
+              Array.isArray(local_doc?.pages) && local_doc.pages.length > 0
+                ? local_doc.pages
+                : cloud_doc.pages || [],
+            _fetched_from: "firestore",
+          }
+        : local_doc || item_row;
+
+      set_selected_record(resolved);
+    } catch (error_data) {
+      logError("Failed to fetch FCM record details", { error_message: error_data?.message });
+      show_toast("Showing cached entry (unable to reach Firestore)", "info");
+    } finally {
+      set_details_loading(false);
     }
   };
 
@@ -193,16 +290,22 @@ export default function Dashboard() {
 
     const init = async () => {
       try {
-        const [docs_res, report_res, cloud_docs] = await Promise.all([
+        const [docs_res, report_res, cloud_docs, remote_summary, outbox_list] = await Promise.all([
           search_documents({}),
           get_dashboard_data().catch(() => null),
-          firebase_enabled ? list_firestore_documents().catch(() => []) : Promise.resolve([]),
+          firebase_enabled ? list_firestore_documents(500).catch(() => []) : Promise.resolve([]),
+          firebase_enabled ? get_firestore_dashboard_summary().catch(() => null) : Promise.resolve(null),
+          firebase_enabled ? list_fcm_outbox_events(50).catch(() => []) : Promise.resolve([]),
         ]);
         if (is_cancelled) return;
         local_docs_cache = docs_res.documents || [];
         const merged_docs = merge_local_and_cloud_docs(local_docs_cache, cloud_docs);
         apply_loaded_entries(merged_docs, report_res);
         set_storage_root(docs_res.storage_root || report_res?.storage_root || LOCAL_STORAGE_ROOT);
+        set_fcm_outbox_events(outbox_list);
+        if (remote_summary) {
+          set_cloud_summary(remote_summary);
+        }
 
         if (firebase_enabled && merged_docs.length > 0) {
           sync_dashboard_summary_to_firestore(merged_docs)
@@ -235,28 +338,44 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Derived pending-scan counts per category
-  const { pending_entries, pending_by_category, total_pending } = useMemo(() => {
-    const pending = entry_list.filter((item) => (item.page_count || 0) === 0);
-    const by_cat = {};
-    pending.forEach((item) => {
-      const key = item.category_key || "manual_entries";
-      by_cat[key] = (by_cat[key] || 0) + 1;
-    });
-    return {
-      pending_entries: pending,
-      pending_by_category: by_cat,
-      total_pending: pending.length,
-    };
-  }, [entry_list]);
+  // Derived pending-scan & manual counts per category
+  const { pending_entries, manual_entries, pending_by_category, total_pending, total_manual } =
+    useMemo(() => {
+      const pending = entry_list.filter((item) => (item.page_count || 0) === 0);
+      const manual = entry_list.filter((item) => item.entry_source === "manual");
+      const by_cat = {};
+      pending.forEach((item) => {
+        const key = item.category_key || "manual_entries";
+        by_cat[key] = (by_cat[key] || 0) + 1;
+      });
+      return {
+        pending_entries: pending,
+        manual_entries: manual,
+        pending_by_category: by_cat,
+        total_pending: pending.length,
+        total_manual: manual.length,
+      };
+    }, [entry_list]);
+
+  const active_mode_list = useMemo(() => {
+    if (view_mode === "pending_scan") return pending_entries;
+    if (view_mode === "manual") return manual_entries;
+    return entry_list;
+  }, [view_mode, pending_entries, manual_entries, entry_list]);
 
   // Filter table rows based on toggle, category pill, and search text
   const visible_rows = useMemo(() => {
-    const source_list = view_mode === "pending_scan" ? pending_entries : entry_list;
     const query_lower = search_text.trim().toLowerCase();
 
-    return source_list.filter((item) => {
-      if (selected_category && item.category_key !== selected_category) {
+    return active_mode_list.filter((item) => {
+      if (selected_category === "vehicle_and_pass") {
+        if (
+          item.category_key !== "vehicle_entry" &&
+          item.category_key !== "returnable_gate_pass"
+        ) {
+          return false;
+        }
+      } else if (selected_category && item.category_key !== selected_category) {
         return false;
       }
       if (!query_lower) return true;
@@ -267,7 +386,7 @@ export default function Dashboard() {
         summary.includes(query_lower)
       );
     });
-  }, [view_mode, pending_entries, entry_list, selected_category, search_text]);
+  }, [active_mode_list, selected_category, search_text]);
 
   if (is_loading) {
     return <LoadingSpinner message_text="Loading entries to be scanned..." />;
@@ -327,16 +446,47 @@ export default function Dashboard() {
 
       {firebase_enabled ? (
         <section className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 text-xs text-indigo-900">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Cloud size={15} className="shrink-0 text-indigo-600" />
-            <span>
-              <strong>Firebase Live Sync</strong> · Total:{" "}
-              <strong>{cloud_summary?.total_entries ?? entry_list.length}</strong> · Manual:{" "}
-              <strong>
-                {cloud_summary?.total_manual_entries ??
-                  entry_list.filter((i) => i.entry_source === "manual").length}
-              </strong>{" "}
-              · To Scan: <strong>{cloud_summary?.total_to_be_scanned ?? total_pending}</strong>
+            <strong className="mr-1">Firebase Live Sync:</strong>
+            <button
+              type="button"
+              onClick={() => handle_select_fcm_slice("all", "")}
+              className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                view_mode === "all" && !selected_category
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "bg-white text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100"
+              }`}
+              title="Click to fetch and show all FCM/Firestore records"
+            >
+              Total: {cloud_summary?.total_entries ?? entry_list.length}
+            </button>
+            <button
+              type="button"
+              onClick={() => handle_select_fcm_slice("manual", "")}
+              className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                view_mode === "manual" && !selected_category
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "bg-white text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100"
+              }`}
+              title="Click to fetch and show all Manual Entries saved in FCM"
+            >
+              Manual: {cloud_summary?.total_manual_entries ?? total_manual}
+            </button>
+            <button
+              type="button"
+              onClick={() => handle_select_fcm_slice("pending_scan", "")}
+              className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                view_mode === "pending_scan" && !selected_category
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "bg-white text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100"
+              }`}
+              title="Click to show entries pending scan"
+            >
+              To Scan: {cloud_summary?.total_to_be_scanned ?? total_pending}
+            </button>
+            <span className="text-[11px] text-indigo-700/80">
+              (Click any count or row to view FCM details)
             </span>
           </div>
           {!is_gate_security ? (
@@ -364,14 +514,16 @@ export default function Dashboard() {
         </section>
       ) : null}
 
-      {/* 4 compact entry-only KPI counters */}
+      {/* 4 compact clickable KPI counters */}
       <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           label_text="Total To Be Scanned"
           value_number={total_pending}
           icon={ScanLine}
-          hint_text="Entries without a scanned file"
+          hint_text="Click to filter pending scans"
           accent_class="bg-amber-50 text-amber-600"
+          is_active={view_mode === "pending_scan" && selected_category === ""}
+          on_click={() => handle_select_fcm_slice("pending_scan", "")}
         />
         <KpiCard
           label_text="Material Inwards"
@@ -379,6 +531,8 @@ export default function Dashboard() {
           icon={PackageCheck}
           hint_text="Pending DC / Invoice scan"
           accent_class="bg-emerald-50 text-emerald-600"
+          is_active={selected_category === "material_inwards"}
+          on_click={() => handle_select_fcm_slice("pending_scan", "material_inwards")}
         />
         <KpiCard
           label_text="Vehicle & Gate Pass"
@@ -389,6 +543,8 @@ export default function Dashboard() {
           icon={Truck}
           hint_text="Pending photo / pass scan"
           accent_class="bg-blue-50 text-blue-600"
+          is_active={selected_category === "vehicle_and_pass"}
+          on_click={() => handle_select_fcm_slice("pending_scan", "vehicle_and_pass")}
         />
         <KpiCard
           label_text="Egg Inward"
@@ -396,6 +552,8 @@ export default function Dashboard() {
           icon={Egg}
           hint_text="Pending slip / bill scan"
           accent_class="bg-purple-50 text-purple-600"
+          is_active={selected_category === "egg_purchasing"}
+          on_click={() => handle_select_fcm_slice("pending_scan", "egg_purchasing")}
         />
       </div>
 
@@ -418,16 +576,15 @@ export default function Dashboard() {
                 : "bg-slate-100 text-slate-600"
             }`}
           >
-            {view_mode === "pending_scan" ? total_pending : entry_list.length}
+            {active_mode_list.length}
           </span>
         </button>
 
         {DOCUMENT_CATEGORIES.map((category_item) => {
           const is_active = selected_category === category_item.category_key;
-          const cat_count =
-            view_mode === "pending_scan"
-              ? pending_by_category[category_item.category_key] || 0
-              : entry_list.filter((item) => item.category_key === category_item.category_key).length;
+          const cat_count = active_mode_list.filter(
+            (item) => item.category_key === category_item.category_key
+          ).length;
 
           return (
             <button
@@ -453,13 +610,16 @@ export default function Dashboard() {
         })}
       </section>
 
-      {/* Entry-data-only table (no detailed records, JSON, OCR text, or audit logs) */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      {/* Interactive entries table with FCM Details modal */}
+      <section
+        ref={table_section_ref}
+        className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+          <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-slate-50 p-1">
             <button
               type="button"
-              onClick={() => set_view_mode("pending_scan")}
+              onClick={() => handle_select_fcm_slice("pending_scan", selected_category)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                 view_mode === "pending_scan"
                   ? "bg-white text-slate-900 shadow-sm"
@@ -470,7 +630,18 @@ export default function Dashboard() {
             </button>
             <button
               type="button"
-              onClick={() => set_view_mode("all")}
+              onClick={() => handle_select_fcm_slice("manual", selected_category)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                view_mode === "manual"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Manual Entries ({total_manual})
+            </button>
+            <button
+              type="button"
+              onClick={() => handle_select_fcm_slice("all", selected_category)}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                 view_mode === "all"
                   ? "bg-white text-slate-900 shadow-sm"
@@ -533,14 +704,27 @@ export default function Dashboard() {
                       key={item.document_id}
                       className="border-t border-slate-100 hover:bg-slate-50/70"
                     >
-                      <td className="px-5 py-3 font-mono text-xs font-semibold text-slate-800">
-                        {item.reference_number}
+                      <td className="px-5 py-3 font-mono text-xs font-semibold text-blue-700">
+                        <button
+                          type="button"
+                          onClick={() => handle_open_record_details(item)}
+                          className="hover:underline"
+                          title="Fetch & view full FCM record details"
+                        >
+                          {item.reference_number}
+                        </button>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600">
                         {item.category_name}
                       </td>
                       <td className="max-w-xs truncate px-4 py-3 text-sm text-slate-800">
-                        {summary_label}
+                        <button
+                          type="button"
+                          onClick={() => handle_open_record_details(item)}
+                          className="max-w-full truncate text-left hover:text-blue-700"
+                        >
+                          {summary_label}
+                        </button>
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
                         {format_short_date(item.scan_date)}
@@ -557,15 +741,25 @@ export default function Dashboard() {
                         )}
                       </td>
                       <td className="px-5 py-3 text-right">
-                        <Link to={`/new-scan?${scan_params}`}>
+                        <div className="inline-flex items-center justify-end gap-1.5">
                           <Button
                             size="sm"
-                            variant={is_scanned ? "ghost" : "primary"}
-                            icon={ScanLine}
+                            variant="secondary"
+                            icon={Eye}
+                            onClick={() => handle_open_record_details(item)}
                           >
-                            {is_scanned ? "Rescan" : "Scan Now"}
+                            Details
                           </Button>
-                        </Link>
+                          <Link to={`/new-scan?${scan_params}`}>
+                            <Button
+                              size="sm"
+                              variant={is_scanned ? "ghost" : "primary"}
+                              icon={ScanLine}
+                            >
+                              {is_scanned ? "Rescan" : "Scan Now"}
+                            </Button>
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -577,7 +771,7 @@ export default function Dashboard() {
       </section>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <span>Showing entry data only — no detailed records on Dashboard.</span>
+        <span>Click any count chip or row Details button to fetch saved FCM record data.</span>
         <div className="flex gap-4">
           <Link to="/manual-entry?tab=returnable_gate_pass" className="inline-flex items-center gap-1 hover:text-slate-600">
             <Recycle size={12} /> Returnable Passes
@@ -592,6 +786,16 @@ export default function Dashboard() {
           ) : null}
         </div>
       </div>
+
+      <FcmRecordDetailsModal
+        is_open={details_open}
+        is_loading={details_loading}
+        record={selected_record}
+        fcm_event={selected_fcm_event}
+        on_close={() => set_details_open(false)}
+        on_refresh={handle_open_record_details}
+        on_toast={show_toast}
+      />
     </div>
   );
 }

@@ -15,6 +15,7 @@ import OcrProcessing from "./pages/OcrProcessing";
 import OcrReview from "./pages/OcrReview";
 import DocumentLibrary from "./pages/DocumentLibrary";
 import ManualEntry from "./pages/ManualEntry";
+import SapFormat from "./pages/SapFormat";
 import ValidationQueue from "./pages/ValidationQueue";
 import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
@@ -53,6 +54,7 @@ export default function App() {
             <Route path="ocr-review/:document_id" element={<OcrReview />} />
             <Route path="document-library" element={<DocumentLibrary />} />
             <Route path="manual-entry" element={<ManualEntry />} />
+            <Route path="sap-format" element={<SapFormat />} />
             <Route path="validation-queue" element={<ValidationQueue />} />
             <Route
               path="reports"

@@ -21,6 +21,7 @@ import { getDownloadURL, ref, uploadString } from "firebase/storage";
 import { DOCUMENT_CATEGORIES } from "../constants/documentCategories";
 import { get_today_iso_date } from "../constants/manualWorkflows";
 import { logError, logInfo } from "../utils/common";
+import { prepare_firestore_base64_images } from "../utils/imageHelpers";
 import {
   firebase_config,
   firebase_db,
@@ -181,7 +182,7 @@ export const compute_dashboard_metrics = (document_list = []) => {
 /**
  * List documents stored in Cloud Firestore (ordered newest first client-side).
  */
-export const list_firestore_documents = async (max_count = 250) => {
+export const list_firestore_documents = async (max_count = 500) => {
   if (!is_firebase_configured() || !firebase_db) {
     return [];
   }
@@ -198,6 +199,45 @@ export const list_firestore_documents = async (max_count = 250) => {
     return t_b - t_a;
   });
   return docs;
+};
+
+/**
+ * Fetch a single full record directly from Cloud Firestore by document_id.
+ */
+export const get_firestore_document_by_id = async (document_id) => {
+  if (!is_firebase_configured() || !firebase_db || !document_id) {
+    return null;
+  }
+  const doc_snap = await getDoc(doc(firebase_db, DOCS_COLLECTION, String(document_id)));
+  if (!doc_snap.exists()) {
+    return null;
+  }
+  return {
+    ...doc_snap.data(),
+    _fetched_from: "firestore",
+  };
+};
+
+/**
+ * Fetch recent FCM outbox notification payloads stored in Cloud Firestore.
+ */
+export const list_fcm_outbox_events = async (max_count = 50) => {
+  if (!is_firebase_configured() || !firebase_db) {
+    return [];
+  }
+  const snapshot = await getDocs(
+    query(collection(firebase_db, FCM_OUTBOX_COLLECTION), limit(max_count))
+  );
+  const events = [];
+  snapshot.forEach((doc_snap) => {
+    events.push({ id: doc_snap.id, ...doc_snap.data() });
+  });
+  events.sort((a, b) => {
+    const t_a = a.created_at?.toMillis ? a.created_at.toMillis() : new Date(a.created_at || 0).getTime();
+    const t_b = b.created_at?.toMillis ? b.created_at.toMillis() : new Date(b.created_at || 0).getTime();
+    return t_b - t_a;
+  });
+  return events;
 };
 
 /**
@@ -262,7 +302,7 @@ export const get_firestore_dashboard_summary = async () => {
 /**
  * Subscribe to real-time Cloud Firestore document list updates.
  */
-export const subscribe_firestore_documents = (on_documents, max_count = 250) => {
+export const subscribe_firestore_documents = (on_documents, max_count = 500) => {
   if (!is_firebase_configured() || !firebase_db) {
     return () => {};
   }
@@ -394,8 +434,93 @@ const get_combined_local_and_cloud_docs = async (extra_doc = null, exclude_id = 
 };
 
 /**
+ * Extract explicit Register column fields (Material Inward Register, Returnable Gate
+ * Pass Register, Non-Returnable Goods Register) for Firestore & FCM payloads.
+ */
+const build_register_fields_for_cloud = (document_record = {}) => {
+  const wf = document_record.workflow_data || {};
+  const cat = document_record.category_key || "";
+  const materials = Array.isArray(wf.materials) ? wf.materials : [];
+  const total_packages = materials.reduce((acc, row) => {
+    const pkg = Number(row?.packages);
+    return Number.isFinite(pkg) && pkg > 0 ? acc + pkg : acc;
+  }, 0);
+  const total_quantity = materials.reduce((acc, row) => {
+    const qty = Number(row?.quantity);
+    return Number.isFinite(qty) && qty > 0 ? acc + qty : acc;
+  }, 0);
+
+  if (cat === "material_inwards") {
+    return strip_undefined({
+      register_type: "Material Inward Register",
+      sl_no: wf.sl_no || "",
+      inward_no: wf.inward_no || document_record.reference_number || "",
+      gate_entry_no: wf.gate_entry_no || "",
+      date: wf.register_date || wf.dc_invoice_date || document_record.date_folder || "",
+      in_time: wf.in_time || "",
+      purchase_no: wf.purchase_no || "",
+      vehicle_no: wf.vehicle_number || "",
+      sender_name: wf.supplier_name || "",
+      sender_address: wf.sender_address || "",
+      material_and_sender: [wf.supplier_name, wf.sender_address].filter(Boolean).join(", "),
+      materials,
+      no_of_packages: total_packages,
+      total_quantity,
+      dc_invoice_number: wf.dc_invoice_number || "",
+      dc_invoice_date: wf.dc_invoice_date || "",
+      out_time: wf.exit_time || "",
+      approved_by: wf.verified_by || "",
+      driver_name: wf.driver_name || "",
+      driver_signature: wf.driver_signature || "",
+      security_signature: wf.security_signature || "",
+      remarks: wf.remarks || wf.notes || "",
+    });
+  }
+
+  if (cat === "returnable_gate_pass" || cat === "material_outwards_non_returnable") {
+    const is_nrgp =
+      cat === "material_outwards_non_returnable" || wf.pass_type === "non_returnable";
+    return strip_undefined({
+      register_type: is_nrgp
+        ? "Non Returnable Goods Register"
+        : "Returnable Gate Pass Register",
+      pass_type: is_nrgp ? "non_returnable" : "returnable",
+      reference_no: wf.pass_number || document_record.reference_number || "",
+      gate_pass_no: wf.gate_pass_no || "",
+      gate_entry_no: wf.gate_entry_no || "",
+      date: wf.gp_date || document_record.date_folder || "",
+      vehicle_no: wf.vehicle_number || "",
+      in_time: is_nrgp ? wf.in_time || "" : wf.return_in_time || "",
+      out_time: wf.outward_time || "",
+      from_location: wf.from_location || "",
+      materials_sent_to: wf.issued_to || "",
+      department_name: wf.department_name || document_record.department_name || "",
+      purpose: wf.purpose || "",
+      taken_by: wf.taken_by || "",
+      expected_return_date: is_nrgp ? "" : wf.expected_return_date || "",
+      materials,
+      total_quantity,
+      approval_status: wf.approval_status || "",
+      approved_by: wf.approved_by || "",
+      driver_signature: is_nrgp ? wf.driver_signature || "" : wf.out_carrier_signature || "",
+      security_signature: is_nrgp ? wf.security_signature || "" : wf.out_security_signature || "",
+      return_date: is_nrgp ? "" : wf.return_date || "",
+      return_vehicle_no: is_nrgp ? "" : wf.return_vehicle_number || "",
+      return_in_time: is_nrgp ? "" : wf.return_in_time || "",
+      return_gate_pass_no: is_nrgp ? "" : wf.return_gate_pass_no || "",
+      materials_received: is_nrgp ? "" : wf.materials_received_notes || "",
+      in_carrier_signature: is_nrgp ? "" : wf.in_carrier_signature || "",
+      in_security_signature: is_nrgp ? "" : wf.in_security_signature || "",
+      remarks: wf.remarks || wf.notes || "",
+    });
+  }
+
+  return null;
+};
+
+/**
  * Persist a document's metadata, workflow JSON, OCR JSON, Storage links,
- * live Dashboard counts, and an FCM notification outbox payload to Firestore.
+ * Base64 image payloads, live Dashboard counts, and an FCM notification outbox payload to Firestore.
  */
 export const sync_document_to_firestore = async (document_record = {}, raw_pages = []) => {
   if (!is_firebase_configured() || !firebase_db || !document_record?.document_id) {
@@ -414,12 +539,21 @@ export const sync_document_to_firestore = async (document_record = {}, raw_pages
         ? document_record.pages
         : [];
 
-  const uploaded_files = await upload_pages_to_firebase_storage(
-    { ...document_record, date_folder },
-    pages_for_upload
-  );
+  const [uploaded_files, base64_images] = await Promise.all([
+    upload_pages_to_firebase_storage({ ...document_record, date_folder }, pages_for_upload),
+    prepare_firestore_base64_images(pages_for_upload, 640000),
+  ]);
 
-  // Never store base64 image payloads directly inside Firestore (1 MB doc cap)
+  const register_fields = build_register_fields_for_cloud(document_record);
+  const resolved_base64_images =
+    base64_images.length > 0
+      ? base64_images
+      : Array.isArray(document_record.uploaded_images_base64)
+        ? document_record.uploaded_images_base64
+        : [];
+  const primary_image_base64 =
+    resolved_base64_images[0]?.image_base64_url || document_record.image_base64 || "";
+
   const doc_payload = strip_undefined({
     document_id: document_record.document_id,
     reference_number: document_record.reference_number || "",
@@ -431,15 +565,23 @@ export const sync_document_to_firestore = async (document_record = {}, raw_pages
     entry_source: document_record.entry_source || "manual",
     workflow_type: document_record.workflow_type || "",
     workflow_data: document_record.workflow_data || null,
+    register_fields,
     department_name: document_record.department_name || "",
     processing_status: document_record.processing_status || "",
-    page_count: Number(document_record.page_count || uploaded_files.length || 0),
+    page_count: Number(
+      document_record.page_count ||
+        resolved_base64_images.length ||
+        uploaded_files.length ||
+        0
+    ),
     ocr_confidence: Number(document_record.ocr_confidence || 0),
     extracted_fields: document_record.extracted_fields || {},
     ocr_json: document_record.ocr_json || {},
     ocr_table: Array.isArray(document_record.ocr_table) ? document_record.ocr_table : [],
     extracted_text: document_record.extracted_text || "",
     pages_meta: Array.isArray(document_record.pages_meta) ? document_record.pages_meta : [],
+    uploaded_images_base64: resolved_base64_images,
+    image_base64: primary_image_base64,
     cloud_files:
       uploaded_files.length > 0
         ? uploaded_files
@@ -466,12 +608,19 @@ export const sync_document_to_firestore = async (document_record = {}, raw_pages
     doc_payload
   );
 
-  // Build FCM-ready notification payload containing live Dashboard counts
+  // Build FCM-ready notification payload containing live Dashboard counts, register fields & Base64 images
   const event_id = `${document_record.document_id}_${Date.now()}`;
   const notif_title = `${doc_payload.reference_number || "Entry"} · ${doc_payload.category_name || "SmartScanner"}`;
   const notif_body = dashboard_summary
     ? `Total: ${dashboard_summary.total_entries} · To Scan: ${dashboard_summary.total_to_be_scanned} · Material: ${dashboard_summary.kpi_values?.material_inwards_pending ?? 0} · Vehicle/RGP: ${dashboard_summary.kpi_values?.vehicle_and_gate_pass_pending ?? 0} · Egg: ${dashboard_summary.kpi_values?.egg_inward_pending ?? 0}`
     : doc_payload.document_title || "Saved to Cloud Firestore";
+
+  // Keep event/outbox Base64 payloads within ~450 KB cap so Firestore event writes always succeed
+  const event_base64_images =
+    resolved_base64_images.length > 0 &&
+    resolved_base64_images.reduce((sum, img) => sum + (img.size_bytes || 0), 0) <= 450000
+      ? resolved_base64_images
+      : resolved_base64_images.slice(0, 1).filter((img) => (img.size_bytes || 0) <= 450000);
 
   const event_payload = strip_undefined({
     event_id,
@@ -483,7 +632,18 @@ export const sync_document_to_firestore = async (document_record = {}, raw_pages
     entry_source: doc_payload.entry_source,
     processing_status: doc_payload.processing_status,
     date_folder,
+    register_fields,
+    workflow_data: doc_payload.workflow_data || null,
     cloud_files_count: doc_payload.cloud_files.length,
+    uploaded_images_count: resolved_base64_images.length,
+    uploaded_images_meta: resolved_base64_images.map((img) => ({
+      page_id: img.page_id,
+      file_name: img.file_name,
+      mime_type: img.mime_type,
+      size_bytes: img.size_bytes,
+    })),
+    uploaded_images_base64: event_base64_images,
+    image_base64: event_base64_images[0]?.image_base64_url || "",
     dashboard_counts: dashboard_summary
       ? {
           total_entries: dashboard_summary.total_entries,
